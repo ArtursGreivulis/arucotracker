@@ -66,12 +66,12 @@ const CORNER_IDS = [10,11,13,12];
 const CHARACTER_IDS = [34,62,213];
 let positions = [null,null,null];
 let effectState={resolution:1, intensity:0, style:0, angle:0};
-const TRACK_FPS=15;
+const TRACK_FPS=24;
 const REAR_MAX=960;
-const SAT_FULL_X=0.85;
+const SAT_FULL_X=1.5;
 const BLUR_MAX=10;
 const BLUR_CURVE=4;
-const SHARP_MAX=2.8;
+const SHARP_MAX=5;
 
 const easePower=(v,p)=>Math.pow(Math.max(0,Math.min(1,v)),p);
 let selfieDirty=true;
