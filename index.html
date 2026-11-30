@@ -264,6 +264,9 @@ function initGPU(){
   vec3 sampleAt(vec2 q){
     vec2 grid=max(vec2(1.),floor(size*resolution+.5));
     q=(floor(clamp(q,0.,.99999)*grid)+.5)/grid;
+    return texture2D(image,clamp(q,0.,1.)).rgb;
+  }
+  vec3 distortAt(vec2 q){
     if(intensity>.001){
       vec2 xy=q*size; vec2 dir=vec2(sin(angle),-cos(angle));
       float line=hash(vec2(floor(dot(xy,vec2(-dir.y,dir.x))/7.),0.))*2.-1.;
@@ -278,9 +281,21 @@ function initGPU(){
   void main(){vec3 c=sampleAt(uv);vec2 px=1./size;
     if(blur>.03){vec2 b=px*blur; c=c*.2+(sampleAt(uv+vec2(b.x,0.))+sampleAt(uv-vec2(b.x,0.))+sampleAt(uv+vec2(0.,b.y))+sampleAt(uv-vec2(0.,b.y)))*.12+(sampleAt(uv+b)+sampleAt(uv-b)+sampleAt(uv+vec2(b.x,-b.y))+sampleAt(uv+vec2(-b.x,b.y)))*.08;}
     if(sharp>.001){c+=sharp*(4.*c-sampleAt(uv+vec2(px.x,0.))-sampleAt(uv-vec2(px.x,0.))-sampleAt(uv+vec2(0.,px.y))-sampleAt(uv-vec2(0.,px.y)));}
-    c=clamp(c,0.,1.);float a=hue*.0174532925;float co=cos(a),si=sin(a);
+    float base=dot(clamp(c,0.,1.),vec3(.3,.59,.11));
+    float d=dot(distortAt(uv),vec3(.3,.59,.11));
+    float lum=base+d-2.*base*d;
+    c=texture2D(image,uv).rgb;
+    float a=hue*.0174532925;float co=cos(a),si=sin(a);
     c=vec3(dot(c,vec3(.213+.787*co-.213*si,.715-.715*co-.715*si,.072-.072*co+.928*si)),dot(c,vec3(.213-.213*co+.143*si,.715+.285*co+.140*si,.072-.072*co-.283*si)),dot(c,vec3(.213-.213*co-.787*si,.715-.715*co+.715*si,.072+.928*co+.072*si)));
-    c=mix(vec3(dot(c,vec3(.213,.715,.072))),c,saturation);gl_FragColor=vec4(clamp(c,0.,1.),1.);
+    c=clamp(mix(vec3(dot(c,vec3(.213,.715,.072))),c,saturation),0.,1.);
+    // Color blend: preserve backdrop luminosity, clip chroma to gamut.
+    vec3 weights=vec3(.3,.59,.11);
+    c+=vec3(lum-dot(c,weights));
+    float lo=min(c.r,min(c.g,c.b));
+    if(lo<0.)c=vec3(lum)+(c-vec3(lum))*lum/max(lum-lo,.00001);
+    float hi=max(c.r,max(c.g,c.b));
+    if(hi>1.)c=vec3(lum)+(c-vec3(lum))*(1.-lum)/max(hi-lum,.00001);
+    gl_FragColor=vec4(clamp(c,0.,1.),1.);
   }`));
   gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));gl.useProgram(program);
   const buffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);const loc=gl.getAttribLocation(program,'p');gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
