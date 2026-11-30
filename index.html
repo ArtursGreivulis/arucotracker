@@ -3,12 +3,15 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AR Surface Mask V6 — RGB</title>
+<title>AR Surface Mask V7 — RGB + Selfie</title>
 <style>
 * { box-sizing: border-box; }
 html, body { margin:0; width:100%; height:100%; overflow:hidden; background:#111; color:white; font:14px Arial,sans-serif; }
 #stage { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); background:conic-gradient(#999 25%,#eee 0 50%,#999 0 75%,#eee 0) 0 0 / 32px 32px; }
-#canvas { display:block; width:100%; height:100%; }
+#canvas { display:block; position:relative; width:100%; height:100%; }
+#selfie { display:none; position:absolute; inset:0; width:100%; height:100%; object-fit:cover; transform:scaleX(-1); }
+#tint { display:none; position:absolute; inset:0; pointer-events:none; mix-blend-mode:color; }
+#stage { isolation:isolate; }
 #camera { display:none; }
 #controls { position:fixed; bottom:12px; left:12px; right:12px; padding:12px; border-radius:12px; background:#000d; max-height:45vh; overflow:auto; }
 button { padding:10px; border:0; border-radius:6px; margin:3px; }
@@ -20,9 +23,12 @@ output { min-width:48px; text-align:right; }
 </head>
 <body>
 <video id="camera" autoplay muted playsinline></video>
-<div id="stage"><canvas id="canvas"></canvas></div>
+<div id="stage"><video id="selfie" autoplay muted playsinline></video><div id="tint"></div><canvas id="canvas"></canvas></div>
 <div id="controls">
 <button id="start">Start camera</button>
+<button id="scan">Scan cameras</button>
+<select id="frontDevice"><option value="">Auto front camera</option></select>
+<button id="dual">Enable selfie</button>
 <button id="reset">Reset tracking</button>
 <button id="debug">Hide markers</button>
 <details><summary>Mask settings</summary>
@@ -32,6 +38,8 @@ output { min-width:48px; text-align:right; }
 <label>Delay (ms) <input id="delay" type="range" min="0" max="3000" step="100" value="500"><output>500</output></label>
 <label><input id="keep" type="checkbox" checked> Keep last mask indefinitely</label>
 </details>
+<label>Selfie tint <input id="tintStrength" type="range" min="0" max="1" step="0.01" value="0.65"><output>0.65</output></label>
+<div id="cameraStatus">Rear camera only</div>
 <div id="rgb" style="margin-top:8px"></div>
 <div id="status">Waiting for camera</div>
 </div>
@@ -156,6 +164,8 @@ function updateColors(markers,points){
   });
   const color='rgb('+channels.join(',')+')';
   stage.style.background=color;
+  $('tint').style.backgroundColor=color;
+  $('tint').style.opacity=val('tintStrength');
   $('rgb').textContent=CHARACTER_IDS.map((id,i)=>['R','G','B'][i]+' '+channels[i]+(live[i]?'':' (held)')).join(' | ');
 }
 
@@ -192,7 +202,80 @@ function update(){
     requestAnimationFrame(update);
   } catch(e){stop();$('status').textContent=e.name+': '+e.message;}
 }
-function stop(){running=false;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;$('start').disabled=false;$('start').textContent='Start camera';}
+function stop(){disableSelfie();running=false;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;$('start').disabled=false;$('start').textContent='Start camera';}
+let selfieStream=null, dualBusy=false, selfieActive=false;
+const selfie=$('selfie');
+function cameraMessage(s){$('cameraStatus').textContent=s;}
+function disableSelfie(){
+  if(selfieStream)selfieStream.getTracks().forEach(t=>t.stop());
+  selfieStream=null;selfie.srcObject=null;selfieActive=false;
+  selfie.style.display='none';$('tint').style.display='none';
+  $('dual').textContent='Enable selfie';
+}
+async function scanCameras(){
+  if(!stream)throw new Error('Start the rear camera first');
+  const rearId=stream.getVideoTracks()[0].getSettings().deviceId;
+  const devices=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput' && d.deviceId && d.deviceId!==rearId);
+  const select=$('frontDevice'), previous=select.value;
+  select.replaceChildren(new Option('Auto front camera',''));
+  devices.forEach((d,i)=>select.add(new Option(d.label||'Camera '+(i+1),d.deviceId)));
+  const front=devices.find(d=>/front|selfie|user|facetime/i.test(d.label));
+  if(devices.some(d=>d.deviceId===previous))select.value=previous;
+  else if(front)select.value=front.deviceId;
+  cameraMessage(devices.length+' alternative camera(s) found. Select the front camera.');
+  return devices;
+}
+$('scan').onclick=async()=>{try{await scanCameras();}catch(e){cameraMessage(e.message);}};
+function live(t){return t && t.readyState==='live' && !t.muted;}
+function delay(ms){return new Promise(r=>setTimeout(r,ms));}
+async function restoreRear(){
+  if(stream)stream.getTracks().forEach(t=>t.stop());
+  stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}},audio:false});
+  video.srcObject=stream;await video.play();
+}
+$('dual').onclick=async()=>{
+  if(dualBusy)return;
+  if(selfieActive){disableSelfie();cameraMessage('Selfie disabled — RGB fill');return;}
+  if(!running || !stream){cameraMessage('Start the rear camera first');return;}
+  dualBusy=true;$('dual').disabled=true;
+  try{
+    // The rear request has already completed. Enumerate only after permission.
+    if(!$('frontDevice').value)await scanCameras();
+    const rearTrack=stream.getVideoTracks()[0];
+    const rearId=rearTrack.getSettings().deviceId;
+    const id=$('frontDevice').value;
+    if(id && id===rearId)throw new Error('Choose a different camera');
+    const constraints={width:{ideal:320},height:{ideal:240},frameRate:{ideal:15}};
+    if(id)constraints.deviceId={exact:id};else constraints.facingMode={exact:'user'};
+    cameraMessage('Requesting second camera…');
+    selfieStream=await navigator.mediaDevices.getUserMedia({video:constraints,audio:false});
+    const frontTrack=selfieStream.getVideoTracks()[0];
+    const frontId=frontTrack.getSettings().deviceId;
+    if(rearId && frontId && rearId===frontId)throw new Error('Browser returned the same camera twice');
+    selfie.srcObject=selfieStream;await selfie.play();
+    await delay(800);
+    if(!live(rearTrack)||!live(frontTrack))throw new Error('One camera was interrupted by the second request');
+    selfieActive=true;selfie.style.display='block';$('tint').style.display='block';
+    $('dual').textContent='Disable selfie';
+    cameraMessage('Both tracks active — check both feeds are moving');
+  }catch(e){
+    disableSelfie();
+    cameraMessage(e.name+': '+e.message+' — RGB fallback');
+    if(!live(stream?.getVideoTracks()[0])){
+      try{await restoreRear();}catch(err){stop();cameraMessage('Rear restart failed: '+err.message);}
+    }
+  }finally{dualBusy=false;$('dual').disabled=false;}
+};
+// Watch for interruptions after the initial dual-camera test.
+setInterval(async()=>{
+  if(!selfieActive || dualBusy || !running)return;
+  if(live(stream?.getVideoTracks()[0]) && live(selfieStream?.getVideoTracks()[0]))return;
+  dualBusy=true;$('dual').disabled=true;disableSelfie();
+  cameraMessage('Concurrent camera interrupted — RGB fallback');
+  try{if(!live(stream?.getVideoTracks()[0]))await restoreRear();}
+  catch(e){stop();cameraMessage('Rear restart failed: '+e.message);}
+  finally{dualBusy=false;$('dual').disabled=false;}
+},1000);
 $('start').onclick=async()=>{
   $('start').disabled=true;
   try {
@@ -200,6 +283,7 @@ $('start').onclick=async()=>{
     detector=new AR.Detector();reset();
     stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}},audio:false});
     video.srcObject=stream;await video.play();running=true;$('start').textContent='Camera active';update();
+    try{await scanCameras();}catch(e){cameraMessage(e.message);}
   } catch(e){stop();$('status').textContent=e.name+': '+e.message;}
 };
 window.addEventListener('resize',fit);window.addEventListener('pagehide',stop);
