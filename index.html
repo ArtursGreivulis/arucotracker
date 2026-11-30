@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AR Surface Mask V5</title>
+<title>AR Surface Mask V6 — RGB</title>
 <style>
 * { box-sizing: border-box; }
 html, body { margin:0; width:100%; height:100%; overflow:hidden; background:#111; color:white; font:14px Arial,sans-serif; }
@@ -32,6 +32,7 @@ output { min-width:48px; text-align:right; }
 <label>Delay (ms) <input id="delay" type="range" min="0" max="3000" step="100" value="500"><output>500</output></label>
 <label><input id="keep" type="checkbox" checked> Keep last mask indefinitely</label>
 </details>
+<div id="rgb" style="margin-top:8px"></div>
 <div id="status">Waiting for camera</div>
 </div>
 <script src="https://cdn.jsdelivr.net/gh/jcmellado/js-aruco@master/src/cv.js"></script>
@@ -40,14 +41,20 @@ output { min-width:48px; text-align:right; }
 const $ = id => document.getElementById(id);
 const video = $('camera'), canvas = $('canvas'), stage = $('stage');
 const ctx = canvas.getContext('2d', {willReadFrequently:true});
-const CORNER_IDS = [10,11,12,13];
+// Physical order: top-left, top-right, bottom-right, bottom-left.
+const CORNER_IDS = [10,11,13,12];
+const CHARACTER_IDS = [34,62,213];
+let channels = [128,128,128];
+let positions = [null,null,null];
+let freshGeometry = false;
+let rawGeometry = null;
 let detector, stream, running = false, debug = true;
 let reference = null, smoothed = null, lastComplete = -Infinity;
 const val = id => Number($(id).value);
 for (const input of document.querySelectorAll('input[type=range]')) {
   input.addEventListener('input', () => input.nextElementSibling.value = input.value);
 }
-function reset() { reference = null; smoothed = null; lastComplete = -Infinity; }
+function reset() { reference = null; smoothed = null; lastComplete = -Infinity; channels = [128,128,128]; positions = [null,null,null]; freshGeometry=false; }
 $('reset').onclick = reset;
 $('debug').onclick = () => { debug = !debug; $('debug').textContent = debug ? 'Hide markers' : 'Show markers'; };
 function center(points) {
@@ -77,16 +84,19 @@ function transform(p, old, next) {
 }
 // Smooth each marker's four corners in stable ID and corner order.
 function smooth(points) {
+  rawGeometry=points;
   const k=val('smoothing');
   smoothed=points.map((p,i)=>smoothed ? {x:smoothed[i].x+(p.x-smoothed[i].x)*k,y:smoothed[i].y+(p.y-smoothed[i].y)*k} : {...p});
   return smoothed;
 }
 function track(markers) {
   const now=performance.now();
+  freshGeometry=false;
   const visible=CORNER_IDS.map(id=>markers.find(m=>m.id===id));
   const indices=visible.map((m,i)=>m?i:-1).filter(i=>i>=0);
   const n=indices.length;
   if(n===4) {
+    freshGeometry=true;
     reference={centers:visible.map(markerCenter), points:visible.flatMap(m=>m.corners.map(p=>({...p})))};
     lastComplete=now;
     $('status').textContent='4/4 corners — Live tracking';
@@ -100,7 +110,7 @@ function track(markers) {
     const next=indices.map(i=>markerCenter(visible[i]));
     const points=reference.points.map((p,i)=>visible[Math.floor(i/4)] ? visible[Math.floor(i/4)].corners[i%4] : transform(p,old,next));
     if(points.every(p=>p && Number.isFinite(p.x) && Number.isFinite(p.y))) {
-      $('status').textContent='3/4 corners — Estimated mask'; return smooth(points);
+      freshGeometry=true; $('status').textContent='3/4 corners — Estimated mask'; return smooth(points);
     }
   }
   if(smoothed && $('keep').checked) {
@@ -109,6 +119,46 @@ function track(markers) {
   smoothed=null;
   $('status').textContent=n+'/4 corners — Waiting'; return null;
 }
+// Solve the eight homography coefficients mapping camera pixels to unit surface coordinates.
+function surfaceMap(points) {
+  const target=[[0,0],[1,0],[1,1],[0,1]];
+  const rows=[];
+  for(let i=0;i<4;i++){
+    const {x,y}=center(points.slice(i*4,i*4+4));
+    const [u,v]=target[i];
+    rows.push([x,y,1,0,0,0,-u*x,-u*y,u]);
+    rows.push([0,0,0,x,y,1,-v*x,-v*y,v]);
+  }
+  for(let j=0;j<8;j++){
+    let k=j;
+    for(let i=j+1;i<8;i++)if(Math.abs(rows[i][j])>Math.abs(rows[k][j]))k=i;
+    if(Math.abs(rows[k][j])<1e-9)return null;
+    [rows[j],rows[k]]=[rows[k],rows[j]];
+    const d=rows[j][j]; rows[j]=rows[j].map(v=>v/d);
+    for(let i=0;i<8;i++)if(i!==j){const f=rows[i][j];rows[i]=rows[i].map((v,k)=>v-f*rows[j][k]);}
+  }
+  const h=rows.map(r=>r[8]);
+  return ({x,y})=>{const d=h[6]*x+h[7]*y+1;if(Math.abs(d)<1e-9)return null;return {x:(h[0]*x+h[1]*y+h[2])/d,y:(h[3]*x+h[4]*y+h[5])/d};};
+}
+function updateColors(markers,points){
+  // Use unsmoothed geometry for color tracking to avoid camera-motion lag.
+  const map=points && freshGeometry ? surfaceMap(points):null;
+  const clamp=v=>Math.max(0,Math.min(1,v));
+  const live=[];
+  CHARACTER_IDS.forEach((id,i)=>{
+    const m=markers.find(m=>m.id===id);
+    const p=m && map ? map(markerCenter(m)):null;
+    if(p && Number.isFinite(p.x) && Number.isFinite(p.y)){
+      positions[i]={x:clamp(p.x),y:clamp(p.y)};
+      channels[i]=Math.round(255*(positions[i].x+positions[i].y)/2);
+      live.push(true);
+    }else live.push(false);
+  });
+  const color='rgb('+channels.join(',')+')';
+  stage.style.background=color;
+  $('rgb').textContent=CHARACTER_IDS.map((id,i)=>['R','G','B'][i]+' '+channels[i]+(live[i]?'':' (held)')).join(' | ');
+}
+
 function path(points) {
   ctx.beginPath(); points.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y)); ctx.closePath();
 }
@@ -137,7 +187,7 @@ function update(){
     if(video.readyState>=2 && video.videoWidth){
       resizeFrame();ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(video,0,0,canvas.width,canvas.height);
       const markers=detector.detect(ctx.getImageData(0,0,canvas.width,canvas.height));
-      const points=track(markers);if(points)mask(points);if(debug)drawMarkers(markers);
+      const points=track(markers);updateColors(markers,rawGeometry);if(points)mask(points);if(debug)drawMarkers(markers);
     }
     requestAnimationFrame(update);
   } catch(e){stop();$('status').textContent=e.name+': '+e.message;}
