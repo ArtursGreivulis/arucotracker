@@ -29,8 +29,7 @@ output { min-width:48px; text-align:right; }
 <filter id="characterEffects" x="-30%" y="-30%" width="160%" height="160%" color-interpolation-filters="sRGB">
 <feGaussianBlur id="soften" in="SourceGraphic" stdDeviation="0" result="soft"/>
 <feConvolveMatrix id="sharpen" in="soft" order="3" kernelMatrix="0 0 0 0 1 0 0 0 0" divisor="1" edgeMode="duplicate" preserveAlpha="true" result="detail"/>
-<feColorMatrix id="hue" in="detail" type="hueRotate" values="0" result="colored"/>
-<feColorMatrix id="saturation" in="colored" type="saturate" values="1"/>
+<feColorMatrix id="colorMatrix" in="detail" type="matrix" values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 1 0"/>
 </filter></defs></svg>
 <video id="camera" autoplay muted playsinline></video>
 <div id="stage"><canvas id="selfie"></canvas><div id="tint"></div><canvas id="canvas"></canvas><canvas id="trackingDots"></canvas></div>
@@ -66,10 +65,10 @@ const CORNER_IDS = [10,11,13,12];
 const CHARACTER_IDS = [34,62,213];
 let positions = [null,null,null];
 let effectState={resolution:1, intensity:0, style:0, angle:0};
-const EFFECT_SMOOTH_MS=100;
-const BLUR_MAX=10/3;
+const EFFECT_SMOOTH_MS=130;
+const BLUR_MAX=10/2.5;
 const BLUR_CURVE=4;
-const SHARP_MAX=2.8;
+const SHARP_MAX=5;
 let effectTime=0;
 let visualPositions=[null,null,null];
 const easePower=(v,p)=>Math.pow(Math.max(0,Math.min(1,v)),p);
@@ -169,6 +168,15 @@ function surfaceMap(points) {
   return ({x,y})=>{const d=h[6]*x+h[7]*y+1;if(Math.abs(d)<1e-9)return null;return {x:(h[0]*x+h[1]*y+h[2])/d,y:(h[3]*x+h[4]*y+h[5])/d};};
 }
 function setEffect(id,key,value){const el=$(id);if(el.getAttribute(key)!==String(value))el.setAttribute(key,value);}
+// Rotate around the neutral RGB axis and scale chroma in one operation.
+// Equal RGB inputs remain neutral; no intermediate hue-filter clipping.
+function colorMatrix(hue,saturation){
+  const a=hue*Math.PI/180, c=Math.cos(a), t=Math.sin(a)/Math.sqrt(3);
+  const d=(1-c)/3, diag=1/3+saturation*(c+d-1/3);
+  const plus=1/3+saturation*(d+t-1/3);
+  const minus=1/3+saturation*(d-t-1/3);
+  return [diag,minus,plus,0,0,plus,diag,minus,0,0,minus,plus,diag,0,0,0,0,0,1,0].map(v=>v.toFixed(6)).join(' ');
+}
 function updateColors(markers,points){
   // Use unsmoothed geometry for color tracking to avoid camera-motion lag.
   const map=points && freshGeometry ? surfaceMap(points):null;
@@ -198,16 +206,15 @@ function updateColors(markers,points){
   const red=visualPositions[0], wolf=visualPositions[1], grandma=visualPositions[2];
   const hue=red ? red.y*360 : 0;
   const saturation=red ? (red.x<=0.5
-    ? easePower(2*red.x,1.3)
-    : 1+2*easePower(2*red.x-1,1.8)) : 1;
+    ? easePower((red.x-0.025)/0.475,1.0)
+    : 1+2*easePower(2*red.x-1,1.0)) : 1;
   const focus=grandma ? 1-2*grandma.y : 0;
   const blur=easePower(-focus,BLUR_CURVE)*BLUR_MAX;
   const sharp=easePower(focus,1.8)*SHARP_MAX;
-  setEffect('hue','values',hue.toFixed(2));
-  setEffect('saturation','values',saturation.toFixed(3));
+  setEffect('colorMatrix','values',colorMatrix(hue,saturation));
   setEffect('soften','stdDeviation',blur.toFixed(2));
   setEffect('sharpen','kernelMatrix',`0 ${-sharp} 0 ${-sharp} ${1+4*sharp} ${-sharp} 0 ${-sharp} 0`);
-  const next={resolution:grandma?1-0.3*grandma.x:1,intensity:wolf?easePower(1-wolf.y,2):0,style:wolf?wolf.x:0,angle:wolf?wolf.angle:0};
+  const next={resolution:grandma?1-0.6*grandma.x:1,intensity:wolf?easePower(1-wolf.y,2):0,style:wolf?wolf.x:0,angle:wolf?wolf.angle:0};
   if(Object.keys(next).some(k=>Math.abs(next[k]-effectState[k])>0.005)){
     effectState=next; selfieDirty=true;
   }
