@@ -68,7 +68,7 @@ let effectState={resolution:1, intensity:0, style:0, angle:0};
 const EFFECT_SMOOTH_MS=130;
 const BLUR_MAX=10/2.5;
 const BLUR_CURVE=4;
-const SHARP_MAX=5;
+const SHARP_MAX=3;
 let effectTime=0;
 let visualPositions=[null,null,null];
 const easePower=(v,p)=>Math.pow(Math.max(0,Math.min(1,v)),p);
@@ -204,17 +204,17 @@ function updateColors(markers,points){
     return {x:old.x+(p.x-old.x)*k,y:old.y+(p.y-old.y)*k,angle:Math.atan2(Math.sin(old.angle+da*k),Math.cos(old.angle+da*k))};
   });
   const red=visualPositions[0], wolf=visualPositions[1], grandma=visualPositions[2];
-  const hue=red ? red.y*360 : 0;
-  const saturation=red ? (red.x<=0.5
-    ? easePower((red.x-0.025)/0.475,1.0)
-    : 1+2*easePower(2*red.x-1,1.0)) : 1;
+const hue=red ? red.x*360 : 0;
+const saturation=red ? (red.y>=0.5
+    ? easePower((0.975-red.y)/0.475,1.0)
+    : 1+2*easePower(1-2*red.y,1.0)) : 1;
   const focus=grandma ? 1-2*grandma.y : 0;
   const blur=easePower(-focus,BLUR_CURVE)*BLUR_MAX;
   const sharp=easePower(focus,1.8)*SHARP_MAX;
   setEffect('colorMatrix','values',colorMatrix(hue,saturation));
   setEffect('soften','stdDeviation',blur.toFixed(2));
   setEffect('sharpen','kernelMatrix',`0 ${-sharp} 0 ${-sharp} ${1+4*sharp} ${-sharp} 0 ${-sharp} 0`);
-  const next={resolution:grandma?1-0.6*grandma.x:1,intensity:wolf?easePower(1-wolf.y,2):0,style:wolf?wolf.x:0,angle:wolf?wolf.angle:0};
+  const next={resolution:grandma?1-0.7*grandma.x:1,intensity:wolf?easePower(1-wolf.y,2):0,style:wolf?wolf.x:0,angle:wolf?wolf.angle:0};
   if(Object.keys(next).some(k=>Math.abs(next[k]-effectState[k])>0.005)){
     effectState=next; selfieDirty=true;
   }
