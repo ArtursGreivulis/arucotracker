@@ -83,7 +83,7 @@ const val = id => Number($(id).value);
 for (const input of document.querySelectorAll('input[type=range]')) {
   input.addEventListener('input', () => input.nextElementSibling.value = input.value);
 }
-function reset() { reference = null; smoothed = null; lastComplete = -Infinity; positions = [null,null,null]; freshGeometry=false; }
+function reset() { reference = null; smoothed = null; lastComplete = -Infinity; positions = [null,null,null]; freshGeometry=false; rawGeometry=null; }
 $('reset').onclick = reset;
 $('debug').onclick = () => { debug = !debug; $('debug').textContent = debug ? 'Hide markers' : 'Show markers'; };
 function center(points) {
@@ -167,8 +167,8 @@ function surfaceMap(points) {
 }
 function setEffect(id,key,value){const el=$(id);if(el.getAttribute(key)!==String(value))el.setAttribute(key,value);}
 function updateColors(markers,points){
-  // Use unsmoothed geometry for color tracking to avoid camera-motion lag.
-  const map=points && freshGeometry ? surfaceMap(points):null;
+  // Use the latest valid surface geometry, even when corners are not currently visible.
+  const map=points ? surfaceMap(points):null;
   const clamp=v=>Math.max(0,Math.min(1,v));
   const live=[];
   CHARACTER_IDS.forEach((id,i)=>{
