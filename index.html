@@ -2,13 +2,16 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+
     <meta charset="UTF-8">
+
     <meta name="viewport"
           content="width=device-width, initial-scale=1.0">
 
-    <title>Dual Camera Test</title>
+    <title>AR Surface Mask Test</title>
 
     <style>
+
         * {
             box-sizing: border-box;
         }
@@ -18,509 +21,490 @@
             width: 100%;
             height: 100%;
             overflow: hidden;
+            font-family: Arial, sans-serif;
             background: black;
             color: white;
-            font-family: Arial, sans-serif;
         }
 
-        #rearCamera {
+        /* Background visible through the cutout */
+
+        #background {
             position: fixed;
             inset: 0;
-            width: 100%;
-            height: 100%;
-            object-fit: cover;
+
+            background-color: #eeeeee;
+
+            background-image:
+                conic-gradient(
+                    #999999 25%,
+                    #eeeeee 0 50%,
+                    #999999 0 75%,
+                    #eeeeee 0
+                );
+
+            background-size: 40px 40px;
         }
 
-        #frontCamera {
+        #camera {
+            display: none;
+        }
+
+        #canvas {
             position: fixed;
-            top: 20px;
-            right: 20px;
-            width: 30vw;
-            max-width: 180px;
-            aspect-ratio: 3 / 4;
-            object-fit: cover;
-            border: 2px solid white;
-            border-radius: 10px;
-            background: #222;
-            transform: scaleX(-1);
-            z-index: 2;
+            inset: 0;
+
+            width: 100%;
+            height: 100%;
+
+            object-fit: contain;
         }
 
         #controls {
             position: fixed;
-            bottom: 15px;
+            bottom: 20px;
             left: 10px;
             right: 10px;
-            padding: 12px;
+
+            padding: 15px;
+
             background: rgba(0, 0, 0, 0.8);
-            border-radius: 12px;
+            border-radius: 10px;
+
+            text-align: center;
             z-index: 10;
         }
 
-        .buttons {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 8px;
-        }
-
-        button, select {
-            padding: 12px;
+        button {
+            padding: 12px 20px;
             border: none;
             border-radius: 6px;
-            font-size: 14px;
-            background: white;
-            color: black;
-        }
-
-        button:disabled {
-            opacity: 0.5;
-        }
-
-        select {
-            width: 100%;
-            margin-top: 6px;
+            font-size: 15px;
+            cursor: pointer;
         }
 
         #status {
-            font-size: 12px;
             margin-top: 10px;
-            white-space: pre-wrap;
-            max-height: 130px;
-            overflow-y: auto;
+            font-size: 13px;
         }
 
-        #deviceControls {
-            margin-top: 10px;
+        input {
+            width: 80%;
         }
+
     </style>
+
 </head>
 
 <body>
 
-    <video id="rearCamera"
-           autoplay muted playsinline></video>
+    <div id="background"></div>
 
-    <video id="frontCamera"
-           autoplay muted playsinline></video>
+    <video
+        id="camera"
+        autoplay
+        muted
+        playsinline
+    ></video>
+
+    <canvas id="canvas"></canvas>
 
     <div id="controls">
 
-        <div class="buttons">
+        <button id="startButton">
+            Start camera
+        </button>
 
-            <button onclick="runTest('rear-first')">
-                1. Rear first
-            </button>
+        <button id="debugButton">
+            Hide markers
+        </button>
 
-            <button onclick="runTest('front-first')">
-                2. Front first
-            </button>
+        <p>Mask intensity</p>
 
-            <button onclick="runTest('parallel')">
-                3. Parallel
-            </button>
-
-            <button onclick="scanDevices()">
-                Scan cameras
-            </button>
-
-            <button onclick="runTest('device-id')">
-                4. Device ID
-            </button>
-
-            <button onclick="stopCameras()">
-                Stop cameras
-            </button>
-
-        </div>
-
-        <div id="deviceControls">
-            <select id="rearSelect">
-                <option value="">Select rear camera</option>
-            </select>
-
-            <select id="frontSelect">
-                <option value="">Select front camera</option>
-            </select>
-        </div>
+        <input
+            id="maskOpacity"
+            type="range"
+            min="0"
+            max="1"
+            step="0.01"
+            value="1"
+        >
 
         <div id="status">
-            Select a testing method.
+            Waiting for camera
         </div>
 
     </div>
 
+    <!-- ArUco detection libraries -->
+
+    <script src="https://cdn.jsdelivr.net/gh/jcmellado/js-aruco@master/src/cv.js"></script>
+
+    <script src="https://cdn.jsdelivr.net/gh/jcmellado/js-aruco@master/src/aruco.js"></script>
+
     <script>
 
-        const rearVideo =
-            document.getElementById("rearCamera");
+        const video =
+            document.getElementById("camera");
 
-        const frontVideo =
-            document.getElementById("frontCamera");
+        const canvas =
+            document.getElementById("canvas");
 
-        const rearSelect =
-            document.getElementById("rearSelect");
-
-        const frontSelect =
-            document.getElementById("frontSelect");
+        const ctx = canvas.getContext("2d");
 
         const status =
             document.getElementById("status");
 
-        let rearStream = null;
-        let frontStream = null;
-        let busy = false;
+        const startButton =
+            document.getElementById("startButton");
 
-        function log(message) {
-            status.textContent += "\n" + message;
-            status.scrollTop = status.scrollHeight;
+        const debugButton =
+            document.getElementById("debugButton");
+
+        const maskOpacity =
+            document.getElementById("maskOpacity");
+
+        // Corner IDs in clockwise order.
+
+        const CORNER_IDS = [
+            10, // Top left
+            11, // Top right
+            12, // Bottom right
+            13  // Bottom left
+        ];
+
+        let detector = null;
+        let stream = null;
+        let running = false;
+        let showDebug = true;
+
+        // Calculate the center of an ArUco marker.
+
+        function markerCenter(marker) {
+
+            let x = 0;
+            let y = 0;
+
+            for (const corner of marker.corners) {
+                x += corner.x;
+                y += corner.y;
+            }
+
+            return {
+                x: x / 4,
+                y: y / 4
+            };
         }
 
-        function setBusy(value) {
-            busy = value;
+        // Remove the area inside the four points.
 
-            document.querySelectorAll("button")
-                .forEach(button => {
-                    button.disabled = value;
-                });
+        function cutOutSurface(points) {
+
+            ctx.save();
+
+            ctx.globalCompositeOperation =
+                "destination-out";
+
+            ctx.beginPath();
+
+            ctx.moveTo(
+                points[0].x,
+                points[0].y
+            );
+
+            for (let i = 1; i < points.length; i++) {
+
+                ctx.lineTo(
+                    points[i].x,
+                    points[i].y
+                );
+            }
+
+            ctx.closePath();
+
+            ctx.fillStyle =
+                "rgba(0,0,0," +
+                maskOpacity.value +
+                ")";
+
+            ctx.fill();
+
+            ctx.restore();
         }
 
-        function stopCameras() {
+        // Draw detected markers for debugging.
 
-            for (const stream of [
-                rearStream,
-                frontStream
-            ]) {
+        function drawMarkers(markers) {
+
+            ctx.lineWidth = 2;
+            ctx.font = "16px Arial";
+
+            for (const marker of markers) {
+
+                const corners = marker.corners;
+
+                ctx.strokeStyle = "#00ff88";
+
+                ctx.beginPath();
+
+                ctx.moveTo(
+                    corners[0].x,
+                    corners[0].y
+                );
+
+                for (let i = 1; i < 4; i++) {
+
+                    ctx.lineTo(
+                        corners[i].x,
+                        corners[i].y
+                    );
+                }
+
+                ctx.closePath();
+                ctx.stroke();
+
+                const center =
+                    markerCenter(marker);
+
+                ctx.fillStyle = "#ff3333";
+
+                ctx.beginPath();
+
+                ctx.arc(
+                    center.x,
+                    center.y,
+                    4,
+                    0,
+                    Math.PI * 2
+                );
+
+                ctx.fill();
+
+                ctx.fillStyle = "white";
+
+                ctx.fillText(
+                    "ID " + marker.id,
+                    center.x + 8,
+                    center.y - 8
+                );
+            }
+        }
+
+        function drawBoundary(points) {
+
+            ctx.strokeStyle = "#ff00ff";
+            ctx.lineWidth = 2;
+
+            ctx.beginPath();
+
+            ctx.moveTo(
+                points[0].x,
+                points[0].y
+            );
+
+            for (let i = 1; i < points.length; i++) {
+
+                ctx.lineTo(
+                    points[i].x,
+                    points[i].y
+                );
+            }
+
+            ctx.closePath();
+            ctx.stroke();
+        }
+
+        // Main camera and tracking loop.
+
+        function update() {
+
+            if (!running) return;
+
+            if (video.readyState >= 2) {
+
+                ctx.clearRect(
+                    0,
+                    0,
+                    canvas.width,
+                    canvas.height
+                );
+
+                // Draw the original camera image.
+
+                ctx.drawImage(
+                    video,
+                    0,
+                    0,
+                    canvas.width,
+                    canvas.height
+                );
+
+                // Detect markers BEFORE masking.
+
+                const imageData = ctx.getImageData(
+                    0,
+                    0,
+                    canvas.width,
+                    canvas.height
+                );
+
+                const markers =
+                    detector.detect(imageData);
+
+                // Find the four corner markers.
+
+                const cornerMarkers =
+                    CORNER_IDS.map(id =>
+                        markers.find(
+                            marker => marker.id === id
+                        )
+                    );
+
+                const detectedCount =
+                    cornerMarkers.filter(Boolean).length;
+
+                if (detectedCount === 4) {
+
+                    const points =
+                        cornerMarkers.map(markerCenter);
+
+                    cutOutSurface(points);
+
+                    if (showDebug) {
+                        drawBoundary(points);
+                    }
+
+                    status.textContent =
+                        "4/4 corners detected — Mask active";
+
+                } else {
+
+                    status.textContent =
+                        detectedCount +
+                        "/4 corners detected";
+                }
+
+                if (showDebug) {
+                    drawMarkers(markers);
+                }
+            }
+
+            requestAnimationFrame(update);
+        }
+
+        async function startCamera() {
+
+            startButton.disabled = true;
+
+            try {
+
+                if (typeof AR === "undefined") {
+
+                    throw new Error(
+                        "ArUco library failed to load"
+                    );
+                }
+
+                detector = new AR.Detector();
+
+                stream =
+                    await navigator.mediaDevices
+                        .getUserMedia({
+
+                            video: {
+
+                                facingMode: {
+                                    ideal: "environment"
+                                },
+
+                                width: {
+                                    ideal: 1280
+                                },
+
+                                height: {
+                                    ideal: 720
+                                }
+                            },
+
+                            audio: false
+                        });
+
+                video.srcObject = stream;
+
+                await video.play();
+
+                // Limit processing resolution
+                // for better mobile performance.
+
+                const scale = Math.min(
+                    1,
+                    640 / Math.max(
+                        video.videoWidth,
+                        video.videoHeight
+                    )
+                );
+
+                canvas.width = Math.round(
+                    video.videoWidth * scale
+                );
+
+                canvas.height = Math.round(
+                    video.videoHeight * scale
+                );
+
+                running = true;
+
+                startButton.textContent =
+                    "Camera active";
+
+                update();
+
+            } catch (error) {
+
+                status.textContent =
+                    error.name + ": " +
+                    error.message;
+
                 if (stream) {
                     stream.getTracks().forEach(
                         track => track.stop()
                     );
                 }
-            }
 
-            rearStream = null;
-            frontStream = null;
-
-            rearVideo.srcObject = null;
-            frontVideo.srcObject = null;
-        }
-
-        function wait(ms) {
-            return new Promise(
-                resolve => setTimeout(resolve, ms)
-            );
-        }
-
-        async function requestCamera(
-            facingMode,
-            deviceId = null
-        ) {
-
-            const constraints = {
-                width: { ideal: 320 },
-                height: { ideal: 240 },
-                frameRate: {
-                    ideal: 15,
-                    max: 15
-                }
-            };
-
-            if (deviceId) {
-                constraints.deviceId = {
-                    exact: deviceId
-                };
-            } else {
-                constraints.facingMode = {
-                    exact: facingMode
-                };
-            }
-
-            return navigator.mediaDevices.getUserMedia({
-                video: constraints,
-                audio: false
-            });
-        }
-
-        async function attachCamera(
-            video,
-            stream,
-            name
-        ) {
-
-            video.srcObject = stream;
-
-            const track =
-                stream.getVideoTracks()[0];
-
-            track.addEventListener("mute", () => {
-                log(name + " camera muted");
-            });
-
-            track.addEventListener("unmute", () => {
-                log(name + " camera resumed");
-            });
-
-            track.addEventListener("ended", () => {
-                log(name + " camera stopped");
-            });
-
-            const settings = track.getSettings();
-
-            log(name + ": " + track.label);
-
-            log(
-                settings.width + "x" +
-                settings.height + " / " +
-                settings.frameRate + " FPS"
-            );
-
-            await video.play();
-        }
-
-        async function startRear(deviceId = null) {
-
-            log("Requesting rear camera...");
-
-            rearStream = await requestCamera(
-                "environment",
-                deviceId
-            );
-
-            await attachCamera(
-                rearVideo,
-                rearStream,
-                "Rear"
-            );
-        }
-
-        async function startFront(deviceId = null) {
-
-            log("Requesting front camera...");
-
-            frontStream = await requestCamera(
-                "user",
-                deviceId
-            );
-
-            await attachCamera(
-                frontVideo,
-                frontStream,
-                "Front"
-            );
-        }
-
-        async function scanDevices() {
-
-            if (busy) return;
-
-            setBusy(true);
-            stopCameras();
-
-            status.textContent =
-                "Scanning available cameras...";
-
-            let temporaryStream = null;
-
-            try {
-
-                temporaryStream =
-                    await navigator.mediaDevices
-                        .getUserMedia({
-                            video: true,
-                            audio: false
-                        });
-
-                const devices =
-                    await navigator.mediaDevices
-                        .enumerateDevices();
-
-                const cameras = devices.filter(
-                    device => device.kind === "videoinput"
-                );
-
-                rearSelect.innerHTML =
-                    '<option value="">Select rear camera</option>';
-
-                frontSelect.innerHTML =
-                    '<option value="">Select front camera</option>';
-
-                cameras.forEach((camera, index) => {
-
-                    const name = camera.label ||
-                        "Camera " + (index + 1);
-
-                    rearSelect.add(
-                        new Option(name, camera.deviceId)
-                    );
-
-                    frontSelect.add(
-                        new Option(name, camera.deviceId)
-                    );
-
-                    log(name);
-                });
-
-                log(
-                    "Found " + cameras.length +
-                    " camera devices."
-                );
-
-            } catch (error) {
-
-                log(
-                    error.name + ": " + error.message
-                );
-
-            } finally {
-
-                if (temporaryStream) {
-                    temporaryStream.getTracks().forEach(
-                        track => track.stop()
-                    );
-                }
-
-                setBusy(false);
+                startButton.disabled = false;
             }
         }
 
-        function cameraState(stream) {
+        startButton.addEventListener(
+            "click",
+            startCamera
+        );
 
-            if (!stream) return "Unavailable";
+        debugButton.addEventListener(
+            "click",
+            function () {
 
-            const track =
-                stream.getVideoTracks()[0];
+                showDebug = !showDebug;
 
-            if (track.readyState !== "live") {
-                return "Stopped";
+                debugButton.textContent =
+                    showDebug
+                        ? "Hide markers"
+                        : "Show markers";
             }
-
-            if (track.muted) {
-                return "Muted";
-            }
-
-            return "Active";
-        }
-
-        async function runTest(method) {
-
-            if (busy) return;
-
-            setBusy(true);
-            stopCameras();
-
-            status.textContent =
-                "Testing: " + method;
-
-            await wait(700);
-
-            try {
-
-                if (method === "rear-first") {
-
-                    await startRear();
-                    await wait(300);
-                    await startFront();
-
-                } else if (method === "front-first") {
-
-                    await startFront();
-                    await wait(300);
-                    await startRear();
-
-                } else if (method === "parallel") {
-
-                    const results =
-                        await Promise.allSettled([
-                            startRear(),
-                            startFront()
-                        ]);
-
-                    results.forEach((result, index) => {
-
-                        if (result.status === "rejected") {
-
-                            const name = index === 0
-                                ? "Rear"
-                                : "Front";
-
-                            log(
-                                name + " error: " +
-                                result.reason.name + ": " +
-                                result.reason.message
-                            );
-                        }
-                    });
-
-                } else if (method === "device-id") {
-
-                    if (!rearSelect.value ||
-                        !frontSelect.value) {
-
-                        throw new Error(
-                            "Scan and select both cameras first."
-                        );
-                    }
-
-                    if (rearSelect.value ===
-                        frontSelect.value) {
-
-                        throw new Error(
-                            "Select two different cameras."
-                        );
-                    }
-
-                    await startRear(rearSelect.value);
-
-                    await wait(300);
-
-                    await startFront(frontSelect.value);
-                }
-
-            } catch (error) {
-
-                log(
-                    "ERROR: " +
-                    error.name + ": " +
-                    error.message
-                );
-
-            } finally {
-
-                await wait(1000);
-
-                log("--------------------");
-
-                log(
-                    "Rear: " +
-                    cameraState(rearStream)
-                );
-
-                log(
-                    "Front: " +
-                    cameraState(frontStream)
-                );
-
-                if (
-                    cameraState(rearStream) === "Active" &&
-                    cameraState(frontStream) === "Active"
-                ) {
-
-                    log("Both camera tracks active.");
-                    log("Check that both videos are moving.");
-
-                } else {
-
-                    log(
-                        "Dual camera access not confirmed."
-                    );
-                }
-
-                setBusy(false);
-            }
-        }
+        );
 
         window.addEventListener(
             "pagehide",
-            stopCameras
+            function () {
+
+                running = false;
+
+                if (stream) {
+
+                    stream.getTracks().forEach(
+                        track => track.stop()
+                    );
+                }
+            }
         );
 
     </script>
