@@ -1,513 +1,158 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
-
-    <meta charset="UTF-8">
-
-    <meta name="viewport"
-          content="width=device-width, initial-scale=1.0">
-
-    <title>AR Surface Mask Test</title>
-
-    <style>
-
-        * {
-            box-sizing: border-box;
-        }
-
-        html, body {
-            margin: 0;
-            width: 100%;
-            height: 100%;
-            overflow: hidden;
-            font-family: Arial, sans-serif;
-            background: black;
-            color: white;
-        }
-
-        /* Background visible through the cutout */
-
-        #background {
-            position: fixed;
-            inset: 0;
-
-            background-color: #eeeeee;
-
-            background-image:
-                conic-gradient(
-                    #999999 25%,
-                    #eeeeee 0 50%,
-                    #999999 0 75%,
-                    #eeeeee 0
-                );
-
-            background-size: 40px 40px;
-        }
-
-        #camera {
-            display: none;
-        }
-
-        #canvas {
-            position: fixed;
-            inset: 0;
-
-            width: 100%;
-            height: 100%;
-
-            object-fit: contain;
-        }
-
-        #controls {
-            position: fixed;
-            bottom: 20px;
-            left: 10px;
-            right: 10px;
-
-            padding: 15px;
-
-            background: rgba(0, 0, 0, 0.8);
-            border-radius: 10px;
-
-            text-align: center;
-            z-index: 10;
-        }
-
-        button {
-            padding: 12px 20px;
-            border: none;
-            border-radius: 6px;
-            font-size: 15px;
-            cursor: pointer;
-        }
-
-        #status {
-            margin-top: 10px;
-            font-size: 13px;
-        }
-
-        input {
-            width: 80%;
-        }
-
-    </style>
-
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AR Surface Mask V5</title>
+<style>
+* { box-sizing: border-box; }
+html, body { margin:0; width:100%; height:100%; overflow:hidden; background:#111; color:white; font:14px Arial,sans-serif; }
+#stage { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); background:conic-gradient(#999 25%,#eee 0 50%,#999 0 75%,#eee 0) 0 0 / 32px 32px; }
+#canvas { display:block; width:100%; height:100%; }
+#camera { display:none; }
+#controls { position:fixed; bottom:12px; left:12px; right:12px; padding:12px; border-radius:12px; background:#000d; max-height:45vh; overflow:auto; }
+button { padding:10px; border:0; border-radius:6px; margin:3px; }
+label { display:flex; align-items:center; gap:8px; margin:8px 0; }
+input[type=range] { flex:1; min-width:60px; }
+output { min-width:48px; text-align:right; }
+#status { margin-top:8px; }
+</style>
 </head>
-
 <body>
-
-    <div id="background"></div>
-
-    <video
-        id="camera"
-        autoplay
-        muted
-        playsinline
-    ></video>
-
-    <canvas id="canvas"></canvas>
-
-    <div id="controls">
-
-        <button id="startButton">
-            Start camera
-        </button>
-
-        <button id="debugButton">
-            Hide markers
-        </button>
-
-        <p>Mask intensity</p>
-
-        <input
-            id="maskOpacity"
-            type="range"
-            min="0"
-            max="1"
-            step="0.01"
-            value="1"
-        >
-
-        <div id="status">
-            Waiting for camera
-        </div>
-
-    </div>
-
-    <!-- ArUco detection libraries -->
-
-    <script src="https://cdn.jsdelivr.net/gh/jcmellado/js-aruco@master/src/cv.js"></script>
-
-    <script src="https://cdn.jsdelivr.net/gh/jcmellado/js-aruco@master/src/aruco.js"></script>
-
-    <script>
-
-        const video =
-            document.getElementById("camera");
-
-        const canvas =
-            document.getElementById("canvas");
-
-        const ctx = canvas.getContext("2d");
-
-        const status =
-            document.getElementById("status");
-
-        const startButton =
-            document.getElementById("startButton");
-
-        const debugButton =
-            document.getElementById("debugButton");
-
-        const maskOpacity =
-            document.getElementById("maskOpacity");
-
-        // Corner IDs in clockwise order.
-
-        const CORNER_IDS = [
-            10, // Top left
-            11, // Top right
-            12, // Bottom right
-            13  // Bottom left
-        ];
-
-        let detector = null;
-        let stream = null;
-        let running = false;
-        let showDebug = true;
-
-        // Calculate the center of an ArUco marker.
-
-        function markerCenter(marker) {
-
-            let x = 0;
-            let y = 0;
-
-            for (const corner of marker.corners) {
-                x += corner.x;
-                y += corner.y;
-            }
-
-            return {
-                x: x / 4,
-                y: y / 4
-            };
-        }
-
-        // Remove the area inside the four points.
-
-        function cutOutSurface(points) {
-
-            ctx.save();
-
-            ctx.globalCompositeOperation =
-                "destination-out";
-
-            ctx.beginPath();
-
-            ctx.moveTo(
-                points[0].x,
-                points[0].y
-            );
-
-            for (let i = 1; i < points.length; i++) {
-
-                ctx.lineTo(
-                    points[i].x,
-                    points[i].y
-                );
-            }
-
-            ctx.closePath();
-
-            ctx.fillStyle =
-                "rgba(0,0,0," +
-                maskOpacity.value +
-                ")";
-
-            ctx.fill();
-
-            ctx.restore();
-        }
-
-        // Draw detected markers for debugging.
-
-        function drawMarkers(markers) {
-
-            ctx.lineWidth = 2;
-            ctx.font = "16px Arial";
-
-            for (const marker of markers) {
-
-                const corners = marker.corners;
-
-                ctx.strokeStyle = "#00ff88";
-
-                ctx.beginPath();
-
-                ctx.moveTo(
-                    corners[0].x,
-                    corners[0].y
-                );
-
-                for (let i = 1; i < 4; i++) {
-
-                    ctx.lineTo(
-                        corners[i].x,
-                        corners[i].y
-                    );
-                }
-
-                ctx.closePath();
-                ctx.stroke();
-
-                const center =
-                    markerCenter(marker);
-
-                ctx.fillStyle = "#ff3333";
-
-                ctx.beginPath();
-
-                ctx.arc(
-                    center.x,
-                    center.y,
-                    4,
-                    0,
-                    Math.PI * 2
-                );
-
-                ctx.fill();
-
-                ctx.fillStyle = "white";
-
-                ctx.fillText(
-                    "ID " + marker.id,
-                    center.x + 8,
-                    center.y - 8
-                );
-            }
-        }
-
-        function drawBoundary(points) {
-
-            ctx.strokeStyle = "#ff00ff";
-            ctx.lineWidth = 2;
-
-            ctx.beginPath();
-
-            ctx.moveTo(
-                points[0].x,
-                points[0].y
-            );
-
-            for (let i = 1; i < points.length; i++) {
-
-                ctx.lineTo(
-                    points[i].x,
-                    points[i].y
-                );
-            }
-
-            ctx.closePath();
-            ctx.stroke();
-        }
-
-        // Main camera and tracking loop.
-
-        function update() {
-
-            if (!running) return;
-
-            if (video.readyState >= 2) {
-
-                ctx.clearRect(
-                    0,
-                    0,
-                    canvas.width,
-                    canvas.height
-                );
-
-                // Draw the original camera image.
-
-                ctx.drawImage(
-                    video,
-                    0,
-                    0,
-                    canvas.width,
-                    canvas.height
-                );
-
-                // Detect markers BEFORE masking.
-
-                const imageData = ctx.getImageData(
-                    0,
-                    0,
-                    canvas.width,
-                    canvas.height
-                );
-
-                const markers =
-                    detector.detect(imageData);
-
-                // Find the four corner markers.
-
-                const cornerMarkers =
-                    CORNER_IDS.map(id =>
-                        markers.find(
-                            marker => marker.id === id
-                        )
-                    );
-
-                const detectedCount =
-                    cornerMarkers.filter(Boolean).length;
-
-                if (detectedCount === 4) {
-
-                    const points =
-                        cornerMarkers.map(markerCenter);
-
-                    cutOutSurface(points);
-
-                    if (showDebug) {
-                        drawBoundary(points);
-                    }
-
-                    status.textContent =
-                        "4/4 corners detected — Mask active";
-
-                } else {
-
-                    status.textContent =
-                        detectedCount +
-                        "/4 corners detected";
-                }
-
-                if (showDebug) {
-                    drawMarkers(markers);
-                }
-            }
-
-            requestAnimationFrame(update);
-        }
-
-        async function startCamera() {
-
-            startButton.disabled = true;
-
-            try {
-
-                if (typeof AR === "undefined") {
-
-                    throw new Error(
-                        "ArUco library failed to load"
-                    );
-                }
-
-                detector = new AR.Detector();
-
-                stream =
-                    await navigator.mediaDevices
-                        .getUserMedia({
-
-                            video: {
-
-                                facingMode: {
-                                    ideal: "environment"
-                                },
-
-                                width: {
-                                    ideal: 1280
-                                },
-
-                                height: {
-                                    ideal: 720
-                                }
-                            },
-
-                            audio: false
-                        });
-
-                video.srcObject = stream;
-
-                await video.play();
-
-                // Limit processing resolution
-                // for better mobile performance.
-
-                const scale = Math.min(
-                    1,
-                    640 / Math.max(
-                        video.videoWidth,
-                        video.videoHeight
-                    )
-                );
-
-                canvas.width = Math.round(
-                    video.videoWidth * scale
-                );
-
-                canvas.height = Math.round(
-                    video.videoHeight * scale
-                );
-
-                running = true;
-
-                startButton.textContent =
-                    "Camera active";
-
-                update();
-
-            } catch (error) {
-
-                status.textContent =
-                    error.name + ": " +
-                    error.message;
-
-                if (stream) {
-                    stream.getTracks().forEach(
-                        track => track.stop()
-                    );
-                }
-
-                startButton.disabled = false;
-            }
-        }
-
-        startButton.addEventListener(
-            "click",
-            startCamera
-        );
-
-        debugButton.addEventListener(
-            "click",
-            function () {
-
-                showDebug = !showDebug;
-
-                debugButton.textContent =
-                    showDebug
-                        ? "Hide markers"
-                        : "Show markers";
-            }
-        );
-
-        window.addEventListener(
-            "pagehide",
-            function () {
-
-                running = false;
-
-                if (stream) {
-
-                    stream.getTracks().forEach(
-                        track => track.stop()
-                    );
-                }
-            }
-        );
-
-    </script>
-
+<video id="camera" autoplay muted playsinline></video>
+<div id="stage"><canvas id="canvas"></canvas></div>
+<div id="controls">
+<button id="start">Start camera</button>
+<button id="reset">Reset tracking</button>
+<button id="debug">Hide markers</button>
+<details><summary>Mask settings</summary>
+<label>Opacity <input id="opacity" type="range" min="0" max="1" step="0.01" value="1"><output>1</output></label>
+<label>Padding <input id="padding" type="range" min="0" max="30" step="1" value="0"><output>0</output></label>
+<label>Smoothing <input id="smoothing" type="range" min="0.02" max="1" step="0.01" value="0.18"><output>0.18</output></label>
+<label>Delay (ms) <input id="delay" type="range" min="0" max="3000" step="100" value="500"><output>500</output></label>
+<label><input id="keep" type="checkbox" checked> Keep last mask indefinitely</label>
+</details>
+<div id="status">Waiting for camera</div>
+</div>
+<script src="https://cdn.jsdelivr.net/gh/jcmellado/js-aruco@master/src/cv.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/jcmellado/js-aruco@master/src/aruco.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const video = $('camera'), canvas = $('canvas'), stage = $('stage');
+const ctx = canvas.getContext('2d', {willReadFrequently:true});
+const CORNER_IDS = [10,11,12,13];
+let detector, stream, running = false, debug = true;
+let reference = null, smoothed = null, lastComplete = -Infinity;
+const val = id => Number($(id).value);
+for (const input of document.querySelectorAll('input[type=range]')) {
+  input.addEventListener('input', () => input.nextElementSibling.value = input.value);
+}
+function reset() { reference = null; smoothed = null; lastComplete = -Infinity; }
+$('reset').onclick = reset;
+$('debug').onclick = () => { debug = !debug; $('debug').textContent = debug ? 'Hide markers' : 'Show markers'; };
+function center(points) {
+  return {x:points.reduce((s,p)=>s+p.x,0)/points.length, y:points.reduce((s,p)=>s+p.y,0)/points.length};
+}
+function markerCenter(m) { return center(m.corners); }
+function order(points) {
+  const c = center(points);
+  return [...points].sort((a,b)=>Math.atan2(a.y-c.y,a.x-c.x)-Math.atan2(b.y-c.y,b.x-c.x));
+}
+// Convex hull encloses every corner of every marker.
+function hull(points) {
+  const p = [...points].sort((a,b)=>a.x-b.x || a.y-b.y);
+  const cross = (a,b,c)=>(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
+  const half = list => { const h=[]; for(const q of list){ while(h.length>=2 && cross(h[h.length-2],h[h.length-1],q)<=0) h.pop(); h.push(q); } return h; };
+  return half(p).slice(0,-1).concat(half([...p].reverse()).slice(0,-1));
+}
+// Affine recovery from three marker centers in the last complete frame.
+function transform(p, old, next) {
+  const [a,b,c]=old, [A,B,C]=next;
+  const ux=b.x-a.x, uy=b.y-a.y, vx=c.x-a.x, vy=c.y-a.y;
+  const det=ux*vy-uy*vx;
+  if(Math.abs(det)<1) return null;
+  const dx=p.x-a.x, dy=p.y-a.y;
+  const s=(dx*vy-dy*vx)/det, t=(ux*dy-uy*dx)/det;
+  return {x:A.x+s*(B.x-A.x)+t*(C.x-A.x),y:A.y+s*(B.y-A.y)+t*(C.y-A.y)};
+}
+// Smooth each marker's four corners in stable ID and corner order.
+function smooth(points) {
+  const k=val('smoothing');
+  smoothed=points.map((p,i)=>smoothed ? {x:smoothed[i].x+(p.x-smoothed[i].x)*k,y:smoothed[i].y+(p.y-smoothed[i].y)*k} : {...p});
+  return smoothed;
+}
+function track(markers) {
+  const now=performance.now();
+  const visible=CORNER_IDS.map(id=>markers.find(m=>m.id===id));
+  const indices=visible.map((m,i)=>m?i:-1).filter(i=>i>=0);
+  const n=indices.length;
+  if(n===4) {
+    reference={centers:visible.map(markerCenter), points:visible.flatMap(m=>m.corners.map(p=>({...p})))};
+    lastComplete=now;
+    $('status').textContent='4/4 corners — Live tracking';
+    return smooth(reference.points);
+  }
+  if(smoothed && now-lastComplete<val('delay')) {
+    $('status').textContent=n+'/4 corners — Holding'; return smoothed;
+  }
+  if(n===3 && reference) {
+    const old=indices.map(i=>reference.centers[i]);
+    const next=indices.map(i=>markerCenter(visible[i]));
+    const points=reference.points.map((p,i)=>visible[Math.floor(i/4)] ? visible[Math.floor(i/4)].corners[i%4] : transform(p,old,next));
+    if(points.every(p=>p && Number.isFinite(p.x) && Number.isFinite(p.y))) {
+      $('status').textContent='3/4 corners — Estimated mask'; return smooth(points);
+    }
+  }
+  if(smoothed && $('keep').checked) {
+    $('status').textContent=n+'/4 corners — Mask locked'; return smoothed;
+  }
+  smoothed=null;
+  $('status').textContent=n+'/4 corners — Waiting'; return null;
+}
+function path(points) {
+  ctx.beginPath(); points.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y)); ctx.closePath();
+}
+function mask(points) {
+  const boundary=hull(points);
+  if(boundary.length<3) return;
+  ctx.save();
+  // Build a single opaque mask in a separate canvas so opacity is applied once.
+  maskCtx.clearRect(0,0,canvas.width,canvas.height);
+  maskCtx.beginPath(); boundary.forEach((p,i)=>i?maskCtx.lineTo(p.x,p.y):maskCtx.moveTo(p.x,p.y)); maskCtx.closePath();
+  maskCtx.fillStyle='black'; maskCtx.fill();
+  if(val('padding')>0){maskCtx.strokeStyle='black';maskCtx.lineWidth=2*val('padding');maskCtx.lineJoin='round';maskCtx.stroke();}
+  ctx.globalCompositeOperation='destination-out'; ctx.globalAlpha=val('opacity'); ctx.drawImage(maskCanvas,0,0); ctx.restore();
+  if(debug){path(boundary);ctx.strokeStyle='#ff00ff';ctx.lineWidth=2;ctx.stroke();}
+}
+const maskCanvas=document.createElement('canvas'), maskCtx=maskCanvas.getContext('2d');
+function drawMarkers(markers) {
+  ctx.font='16px Arial';ctx.lineWidth=2;
+  for(const m of markers){path(m.corners);ctx.strokeStyle='#00ff88';ctx.stroke();const c=markerCenter(m);ctx.fillStyle='white';ctx.fillText('ID '+m.id,c.x+8,c.y-8);}
+}
+function fit(){if(!canvas.width||!canvas.height)return;const s=Math.min(innerWidth/canvas.width,innerHeight/canvas.height);stage.style.width=canvas.width*s+'px';stage.style.height=canvas.height*s+'px';}
+function resizeFrame(){const s=Math.min(1,960/Math.max(video.videoWidth,video.videoHeight));const w=Math.round(video.videoWidth*s),h=Math.round(video.videoHeight*s);if(w!==canvas.width||h!==canvas.height){canvas.width=w;canvas.height=h;maskCanvas.width=w;maskCanvas.height=h;reset();fit();}}
+function update(){
+  if(!running)return;
+  try {
+    if(video.readyState>=2 && video.videoWidth){
+      resizeFrame();ctx.clearRect(0,0,canvas.width,canvas.height);ctx.drawImage(video,0,0,canvas.width,canvas.height);
+      const markers=detector.detect(ctx.getImageData(0,0,canvas.width,canvas.height));
+      const points=track(markers);if(points)mask(points);if(debug)drawMarkers(markers);
+    }
+    requestAnimationFrame(update);
+  } catch(e){stop();$('status').textContent=e.name+': '+e.message;}
+}
+function stop(){running=false;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;$('start').disabled=false;$('start').textContent='Start camera';}
+$('start').onclick=async()=>{
+  $('start').disabled=true;
+  try {
+    if(typeof AR==='undefined')throw new Error('ArUco library failed to load');
+    detector=new AR.Detector();reset();
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}},audio:false});
+    video.srcObject=stream;await video.play();running=true;$('start').textContent='Camera active';update();
+  } catch(e){stop();$('status').textContent=e.name+': '+e.message;}
+};
+window.addEventListener('resize',fit);window.addEventListener('pagehide',stop);
+</script>
 </body>
 </html>
