@@ -201,7 +201,7 @@ function resizeFrame(){
   canvas.height=rearBuffer.height=maskCanvas.height=h;
   rearBuffer.dataset.ready='yes';fit();
 }
-const SWITCH_DELAY=100;
+const REAR_DURATION=10000;
 const selfie=$('selfie'), selfieCtx=selfie.getContext('2d');
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 let phase='idle', stopped=false;
@@ -245,12 +245,17 @@ async function openCamera(which){
     if(performance.now()>deadline)throw new Error('Camera frame timeout');
     await wait(30);
   }
-  if(!stopped){phase=which;capture();}
+  if(!stopped){
+    phase=which;
+    capture();
+    // A single selfie frame is enough; keep its canvas intact.
+    if(which==='front') release();
+  }
 }
 async function alternate(){
-  let which='rear';
+  let which='front';
   while(!stopped){
-    try{await openCamera(which);if(!stopped)await wait(SWITCH_DELAY);}
+    try{await openCamera(which);if(!stopped && which==='rear')await wait(REAR_DURATION);}
     catch(e){console.error(which,e);release();if(e.name==='NotAllowedError'||!navigator.mediaDevices){stopped=true;break;}await wait(1000);}
     which=which==='rear'?'front':'rear';
   }
