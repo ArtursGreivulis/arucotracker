@@ -3,11 +3,12 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AR Surface Mask V15 — Resolution controls</title>
+<title>AR Surface Mask V17 — Tracking dots</title>
 <style>
 * { box-sizing: border-box; }
 html, body { margin:0; width:100%; height:100%; overflow:hidden; background:#111; color:white; font:14px Arial,sans-serif; }
 #stage { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); background:conic-gradient(#999 25%,#eee 0 50%,#999 0 75%,#eee 0) 0 0 / 32px 32px; }
+#trackingDots { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:2; }
 #canvas { display:block; position:relative; width:100%; height:100%; }
 #selfie { display:none; position:absolute; inset:0; width:100%; height:100%; object-fit:cover;  }
 #tint { display:none; position:absolute; inset:0; pointer-events:none; mix-blend-mode:color; }
@@ -32,7 +33,7 @@ output { min-width:48px; text-align:right; }
 <feColorMatrix id="saturation" in="colored" type="saturate" values="1"/>
 </filter></defs></svg>
 <video id="camera" autoplay muted playsinline></video>
-<div id="stage"><canvas id="selfie"></canvas><div id="tint"></div><canvas id="canvas"></canvas></div>
+<div id="stage"><canvas id="selfie"></canvas><div id="tint"></div><canvas id="canvas"></canvas><canvas id="trackingDots"></canvas></div>
 <div id="controls">
 <button id="start">Start camera</button>
 <button id="scan">Scan cameras</button>
@@ -58,6 +59,7 @@ output { min-width:48px; text-align:right; }
 <script>
 const $ = id => document.getElementById(id);
 const video = $('camera'), canvas = $('canvas'), stage = $('stage');
+const dotCanvas = $('trackingDots'), dotCtx = dotCanvas.getContext('2d');
 const ctx = canvas.getContext('2d', {willReadFrequently:true});
 // Physical order: top-left, top-right, bottom-right, bottom-left.
 const CORNER_IDS = [10,11,13,12];
@@ -65,7 +67,8 @@ const CHARACTER_IDS = [34,62,213];
 let positions = [null,null,null];
 let effectState={resolution:1, intensity:0, style:0, angle:0};
 const EFFECT_SMOOTH_MS=180;
-const BLUR_MAX=16;
+const BLUR_MAX=10;
+const BLUR_CURVE=4;
 const SHARP_MAX=2.8;
 let effectTime=0;
 let visualPositions=[null,null,null];
@@ -198,7 +201,7 @@ function updateColors(markers,points){
     ? 1+2*easePower(1-2*red.y,1.8)
     : easePower(2*(1-red.y),1.3)) : 1;
   const focus=grandma ? 1-2*grandma.y : 0;
-  const blur=easePower(-focus,2.5)*BLUR_MAX;
+  const blur=easePower(-focus,BLUR_CURVE)*BLUR_MAX;
   const sharp=easePower(focus,1.8)*SHARP_MAX;
   setEffect('hue','values',hue.toFixed(2));
   setEffect('saturation','values',saturation.toFixed(3));
@@ -229,6 +232,22 @@ function mask(points) {
   if(debug){path(boundary);ctx.strokeStyle='#ff00ff';ctx.lineWidth=2;ctx.stroke();}
 }
 const maskCanvas=document.createElement('canvas'), maskCtx=maskCanvas.getContext('2d');
+// Live detection indicators, independent of remembered marker positions.
+const DOT_COLORS = {34:'#ef4444',62:'#22c55e',213:'#3b82f6',10:'#ffffff',11:'#ffffff',12:'#ffffff',13:'#ffffff'};
+const DOT_RADIUS = 3; // CSS pixels
+function clearDots(){dotCtx.clearRect(0,0,dotCanvas.width,dotCanvas.height);}
+function drawTrackingDots(markers){
+  clearDots();
+  const scale=dotCanvas.getBoundingClientRect().width/dotCanvas.width || 1;
+  for(const m of markers){
+    if(!Object.prototype.hasOwnProperty.call(DOT_COLORS,m.id))continue;
+    const p=markerCenter(m);
+    dotCtx.beginPath();
+    dotCtx.arc(p.x,p.y,DOT_RADIUS/scale,0,Math.PI*2);
+    dotCtx.fillStyle=DOT_COLORS[m.id];dotCtx.fill();
+    dotCtx.strokeStyle='#222';dotCtx.lineWidth=1/scale;dotCtx.stroke();
+  }
+}
 function drawMarkers(markers) {
   ctx.font='16px Arial';ctx.lineWidth=2;
   for(const m of markers){path(m.corners);ctx.strokeStyle='#00ff88';ctx.stroke();const c=markerCenter(m);ctx.fillStyle='white';ctx.fillText('ID '+m.id,c.x+8,c.y-8);}
@@ -239,8 +258,8 @@ function resizeFrame(){
   if(rearBuffer.width && rearBuffer.dataset.ready)return;
   const s=Math.min(1,960/Math.max(video.videoWidth,video.videoHeight));
   const w=Math.round(video.videoWidth*s),h=Math.round(video.videoHeight*s);
-  canvas.width=rearBuffer.width=maskCanvas.width=w;
-  canvas.height=rearBuffer.height=maskCanvas.height=h;
+  dotCanvas.width=canvas.width=rearBuffer.width=maskCanvas.width=w;
+  dotCanvas.height=canvas.height=rearBuffer.height=maskCanvas.height=h;
   rearBuffer.dataset.ready='yes';fit();
 }
 const REAR_DURATION=10000;
@@ -304,12 +323,13 @@ function renderSelfie(){
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 let phase='idle', stopped=false;
 function release(){
+  clearDots();
   phase='idle';
   if(stream)stream.getTracks().forEach(t=>t.stop());
   stream=null;video.srcObject=null;
 }
 function capture(){
-  if(!stream || video.readyState<2 || !video.videoWidth)return;
+  if(!stream || video.readyState<2 || !video.videoWidth || stream.getVideoTracks().every(t=>t.muted || t.readyState!=='live')){clearDots();return;}
   if(phase==='rear'){
     resizeFrame();
     rearCtx.drawImage(video,0,0,rearBuffer.width,rearBuffer.height);
@@ -319,6 +339,7 @@ function capture(){
     ctx.drawImage(rearBuffer,0,0);
     if(points)mask(points);
     if(debug)drawMarkers(markers);
+    drawTrackingDots(markers);
   }else if(phase==='front'){
     const scale=Math.min(1,320/Math.max(video.videoWidth,video.videoHeight));
     original.width=Math.max(1,Math.round(video.videoWidth*scale));
@@ -332,7 +353,7 @@ function capture(){
 }
 function update(){
   if(stopped)return;
-  try{capture();}catch(e){console.error('Capture:',e);}
+  try{capture();}catch(e){clearDots();console.error('Capture:',e);}
   requestAnimationFrame(update);
 }
 async function openCamera(which){
