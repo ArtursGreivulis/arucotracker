@@ -3,11 +3,10 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-
     <meta name="viewport"
           content="width=device-width, initial-scale=1.0">
 
-    <title>Mobile AR Camera Test</title>
+    <title>Dual Camera Test</title>
 
     <style>
         * {
@@ -20,11 +19,10 @@
             height: 100%;
             overflow: hidden;
             background: black;
-            font-family: Arial, sans-serif;
             color: white;
+            font-family: Arial, sans-serif;
         }
 
-        /* Main rear camera */
         #rearCamera {
             position: fixed;
             inset: 0;
@@ -33,131 +31,165 @@
             object-fit: cover;
         }
 
-        /* Small selfie camera */
         #frontCamera {
             position: fixed;
             top: 20px;
             right: 20px;
-
             width: 30vw;
             max-width: 180px;
             aspect-ratio: 3 / 4;
-
             object-fit: cover;
             border: 2px solid white;
-            border-radius: 12px;
-
-            transform: scaleX(-1);
+            border-radius: 10px;
             background: #222;
+            transform: scaleX(-1);
             z-index: 2;
         }
 
         #controls {
             position: fixed;
-            bottom: 30px;
-            left: 50%;
-            transform: translateX(-50%);
-            text-align: center;
-            width: 90%;
+            bottom: 15px;
+            left: 10px;
+            right: 10px;
+            padding: 12px;
+            background: rgba(0, 0, 0, 0.8);
+            border-radius: 12px;
             z-index: 10;
         }
 
-        button {
-            padding: 14px 24px;
+        .buttons {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 8px;
+        }
+
+        button, select {
+            padding: 12px;
             border: none;
-            border-radius: 8px;
+            border-radius: 6px;
+            font-size: 14px;
             background: white;
             color: black;
-            font-size: 16px;
-            cursor: pointer;
+        }
+
+        button:disabled {
+            opacity: 0.5;
+        }
+
+        select {
+            width: 100%;
+            margin-top: 6px;
         }
 
         #status {
-            margin-top: 12px;
-            padding: 10px;
-            background: rgba(0, 0, 0, 0.7);
-            border-radius: 8px;
-            font-size: 13px;
+            font-size: 12px;
+            margin-top: 10px;
+            white-space: pre-wrap;
+            max-height: 130px;
+            overflow-y: auto;
+        }
+
+        #deviceControls {
+            margin-top: 10px;
         }
     </style>
 </head>
 
 <body>
 
-    <video
-        id="rearCamera"
-        autoplay
-        muted
-        playsinline
-    ></video>
+    <video id="rearCamera"
+           autoplay muted playsinline></video>
 
-    <video
-        id="frontCamera"
-        autoplay
-        muted
-        playsinline
-    ></video>
+    <video id="frontCamera"
+           autoplay muted playsinline></video>
 
     <div id="controls">
 
-        <button id="startButton">
-            Start cameras
-        </button>
+        <div class="buttons">
+
+            <button onclick="runTest('rear-first')">
+                1. Rear first
+            </button>
+
+            <button onclick="runTest('front-first')">
+                2. Front first
+            </button>
+
+            <button onclick="runTest('parallel')">
+                3. Parallel
+            </button>
+
+            <button onclick="scanDevices()">
+                Scan cameras
+            </button>
+
+            <button onclick="runTest('device-id')">
+                4. Device ID
+            </button>
+
+            <button onclick="stopCameras()">
+                Stop cameras
+            </button>
+
+        </div>
+
+        <div id="deviceControls">
+            <select id="rearSelect">
+                <option value="">Select rear camera</option>
+            </select>
+
+            <select id="frontSelect">
+                <option value="">Select front camera</option>
+            </select>
+        </div>
 
         <div id="status">
-            Waiting for camera access
+            Select a testing method.
         </div>
 
     </div>
 
     <script>
 
-        const rearCamera =
+        const rearVideo =
             document.getElementById("rearCamera");
 
-        const frontCamera =
+        const frontVideo =
             document.getElementById("frontCamera");
 
-        const startButton =
-            document.getElementById("startButton");
+        const rearSelect =
+            document.getElementById("rearSelect");
+
+        const frontSelect =
+            document.getElementById("frontSelect");
 
         const status =
             document.getElementById("status");
 
         let rearStream = null;
         let frontStream = null;
+        let busy = false;
 
-        function monitorCameras() {
+        function log(message) {
+            status.textContent += "\n" + message;
+            status.scrollTop = status.scrollHeight;
+        }
 
-            if (!rearStream || !frontStream) return;
+        function setBusy(value) {
+            busy = value;
 
-            const rearTrack =
-                rearStream.getVideoTracks()[0];
-
-            const frontTrack =
-                frontStream.getVideoTracks()[0];
-
-            const rearActive =
-                rearTrack.readyState === "live" &&
-                !rearTrack.muted;
-
-            const frontActive =
-                frontTrack.readyState === "live" &&
-                !frontTrack.muted;
-
-            if (rearActive && frontActive) {
-                status.textContent =
-                    "Both camera tracks active";
-            } else {
-                status.textContent =
-                    "One camera interrupted. " +
-                    "Simultaneous access may not be supported.";
-            }
+            document.querySelectorAll("button")
+                .forEach(button => {
+                    button.disabled = value;
+                });
         }
 
         function stopCameras() {
 
-            for (const stream of [rearStream, frontStream]) {
+            for (const stream of [
+                rearStream,
+                frontStream
+            ]) {
                 if (stream) {
                     stream.getTracks().forEach(
                         track => track.stop()
@@ -168,113 +200,323 @@
             rearStream = null;
             frontStream = null;
 
-            rearCamera.srcObject = null;
-            frontCamera.srcObject = null;
+            rearVideo.srcObject = null;
+            frontVideo.srcObject = null;
         }
 
-        async function startCameras() {
+        function wait(ms) {
+            return new Promise(
+                resolve => setTimeout(resolve, ms)
+            );
+        }
 
-            startButton.disabled = true;
+        async function requestCamera(
+            facingMode,
+            deviceId = null
+        ) {
+
+            const constraints = {
+                width: { ideal: 320 },
+                height: { ideal: 240 },
+                frameRate: {
+                    ideal: 15,
+                    max: 15
+                }
+            };
+
+            if (deviceId) {
+                constraints.deviceId = {
+                    exact: deviceId
+                };
+            } else {
+                constraints.facingMode = {
+                    exact: facingMode
+                };
+            }
+
+            return navigator.mediaDevices.getUserMedia({
+                video: constraints,
+                audio: false
+            });
+        }
+
+        async function attachCamera(
+            video,
+            stream,
+            name
+        ) {
+
+            video.srcObject = stream;
+
+            const track =
+                stream.getVideoTracks()[0];
+
+            track.addEventListener("mute", () => {
+                log(name + " camera muted");
+            });
+
+            track.addEventListener("unmute", () => {
+                log(name + " camera resumed");
+            });
+
+            track.addEventListener("ended", () => {
+                log(name + " camera stopped");
+            });
+
+            const settings = track.getSettings();
+
+            log(name + ": " + track.label);
+
+            log(
+                settings.width + "x" +
+                settings.height + " / " +
+                settings.frameRate + " FPS"
+            );
+
+            await video.play();
+        }
+
+        async function startRear(deviceId = null) {
+
+            log("Requesting rear camera...");
+
+            rearStream = await requestCamera(
+                "environment",
+                deviceId
+            );
+
+            await attachCamera(
+                rearVideo,
+                rearStream,
+                "Rear"
+            );
+        }
+
+        async function startFront(deviceId = null) {
+
+            log("Requesting front camera...");
+
+            frontStream = await requestCamera(
+                "user",
+                deviceId
+            );
+
+            await attachCamera(
+                frontVideo,
+                frontStream,
+                "Front"
+            );
+        }
+
+        async function scanDevices() {
+
+            if (busy) return;
+
+            setBusy(true);
             stopCameras();
 
             status.textContent =
-                "Requesting rear camera...";
+                "Scanning available cameras...";
+
+            let temporaryStream = null;
 
             try {
 
-                // Start the rear camera.
-                rearStream =
-                    await navigator.mediaDevices.getUserMedia({
-                        video: {
-                            facingMode: {
-                                exact: "environment"
-                            },
-                            width: { ideal: 1280 },
-                            height: { ideal: 720 },
-                            frameRate: { ideal: 30 }
-                        },
-                        audio: false
-                    });
-
-                rearCamera.srcObject = rearStream;
-
-                await rearCamera.play();
-
-                status.textContent =
-                    "Rear camera active. Starting selfie camera...";
-
-            } catch (error) {
-
-                status.textContent =
-                    "Rear camera error: " + error.message;
-
-                startButton.disabled = false;
-                return;
-            }
-
-            try {
-
-                // Attempt to start the front camera
-                // without stopping the rear camera.
-                frontStream =
-                    await navigator.mediaDevices.getUserMedia({
-                        video: {
-                            facingMode: {
-                                exact: "user"
-                            },
-                            width: { ideal: 320 },
-                            height: { ideal: 240 },
-                            frameRate: { ideal: 15 }
-                        },
-                        audio: false
-                    });
-
-                frontCamera.srcObject = frontStream;
-
-                await frontCamera.play();
-
-                monitorCameras();
-
-            } catch (error) {
-
-                status.textContent =
-                    "Selfie camera unavailable: " +
-                    error.message;
-
-                // Restore the rear camera if the
-                // second request interrupted it.
-                stopCameras();
-
-                try {
-                    rearStream =
-                        await navigator.mediaDevices.getUserMedia({
-                            video: {
-                                facingMode: {
-                                    exact: "environment"
-                                }
-                            },
+                temporaryStream =
+                    await navigator.mediaDevices
+                        .getUserMedia({
+                            video: true,
                             audio: false
                         });
 
-                    rearCamera.srcObject = rearStream;
-                    await rearCamera.play();
+                const devices =
+                    await navigator.mediaDevices
+                        .enumerateDevices();
 
-                } catch (restoreError) {
-                    status.textContent +=
-                        " Rear camera restart failed.";
+                const cameras = devices.filter(
+                    device => device.kind === "videoinput"
+                );
+
+                rearSelect.innerHTML =
+                    '<option value="">Select rear camera</option>';
+
+                frontSelect.innerHTML =
+                    '<option value="">Select front camera</option>';
+
+                cameras.forEach((camera, index) => {
+
+                    const name = camera.label ||
+                        "Camera " + (index + 1);
+
+                    rearSelect.add(
+                        new Option(name, camera.deviceId)
+                    );
+
+                    frontSelect.add(
+                        new Option(name, camera.deviceId)
+                    );
+
+                    log(name);
+                });
+
+                log(
+                    "Found " + cameras.length +
+                    " camera devices."
+                );
+
+            } catch (error) {
+
+                log(
+                    error.name + ": " + error.message
+                );
+
+            } finally {
+
+                if (temporaryStream) {
+                    temporaryStream.getTracks().forEach(
+                        track => track.stop()
+                    );
                 }
-            }
 
-            startButton.textContent = "Restart cameras";
-            startButton.disabled = false;
+                setBusy(false);
+            }
         }
 
-        startButton.addEventListener(
-            "click",
-            startCameras
-        );
+        function cameraState(stream) {
 
-        setInterval(monitorCameras, 1000);
+            if (!stream) return "Unavailable";
+
+            const track =
+                stream.getVideoTracks()[0];
+
+            if (track.readyState !== "live") {
+                return "Stopped";
+            }
+
+            if (track.muted) {
+                return "Muted";
+            }
+
+            return "Active";
+        }
+
+        async function runTest(method) {
+
+            if (busy) return;
+
+            setBusy(true);
+            stopCameras();
+
+            status.textContent =
+                "Testing: " + method;
+
+            await wait(700);
+
+            try {
+
+                if (method === "rear-first") {
+
+                    await startRear();
+                    await wait(300);
+                    await startFront();
+
+                } else if (method === "front-first") {
+
+                    await startFront();
+                    await wait(300);
+                    await startRear();
+
+                } else if (method === "parallel") {
+
+                    const results =
+                        await Promise.allSettled([
+                            startRear(),
+                            startFront()
+                        ]);
+
+                    results.forEach((result, index) => {
+
+                        if (result.status === "rejected") {
+
+                            const name = index === 0
+                                ? "Rear"
+                                : "Front";
+
+                            log(
+                                name + " error: " +
+                                result.reason.name + ": " +
+                                result.reason.message
+                            );
+                        }
+                    });
+
+                } else if (method === "device-id") {
+
+                    if (!rearSelect.value ||
+                        !frontSelect.value) {
+
+                        throw new Error(
+                            "Scan and select both cameras first."
+                        );
+                    }
+
+                    if (rearSelect.value ===
+                        frontSelect.value) {
+
+                        throw new Error(
+                            "Select two different cameras."
+                        );
+                    }
+
+                    await startRear(rearSelect.value);
+
+                    await wait(300);
+
+                    await startFront(frontSelect.value);
+                }
+
+            } catch (error) {
+
+                log(
+                    "ERROR: " +
+                    error.name + ": " +
+                    error.message
+                );
+
+            } finally {
+
+                await wait(1000);
+
+                log("--------------------");
+
+                log(
+                    "Rear: " +
+                    cameraState(rearStream)
+                );
+
+                log(
+                    "Front: " +
+                    cameraState(frontStream)
+                );
+
+                if (
+                    cameraState(rearStream) === "Active" &&
+                    cameraState(frontStream) === "Active"
+                ) {
+
+                    log("Both camera tracks active.");
+                    log("Check that both videos are moving.");
+
+                } else {
+
+                    log(
+                        "Dual camera access not confirmed."
+                    );
+                }
+
+                setBusy(false);
+            }
+        }
 
         window.addEventListener(
             "pagehide",
