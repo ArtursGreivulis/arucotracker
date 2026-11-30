@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AR Surface Mask V13 — Sketch controls</title>
+<title>AR Surface Mask V15 — Resolution controls</title>
 <style>
 * { box-sizing: border-box; }
 html, body { margin:0; width:100%; height:100%; overflow:hidden; background:#111; color:white; font:14px Arial,sans-serif; }
@@ -12,7 +12,7 @@ html, body { margin:0; width:100%; height:100%; overflow:hidden; background:#111
 #selfie { display:none; position:absolute; inset:0; width:100%; height:100%; object-fit:cover;  }
 #tint { display:none; position:absolute; inset:0; pointer-events:none; mix-blend-mode:color; }
 #stage { isolation:isolate; overflow:hidden; }
-#selfie { filter:url(#characterEffects); }
+#selfie { filter:url(#characterEffects); image-rendering:pixelated; }
 #camera { position:fixed; width:1px; height:1px; opacity:0; pointer-events:none; }
 #controls { display:none; }
 #controls { position:fixed; bottom:12px; left:12px; right:12px; padding:12px; border-radius:12px; background:#000d; max-height:45vh; overflow:auto; }
@@ -63,7 +63,13 @@ const ctx = canvas.getContext('2d', {willReadFrequently:true});
 const CORNER_IDS = [10,11,13,12];
 const CHARACTER_IDS = [34,62,213];
 let positions = [null,null,null];
-let effectState={zoom:1, intensity:0, style:0, angle:0};
+let effectState={resolution:1, intensity:0, style:0, angle:0};
+const EFFECT_SMOOTH_MS=180;
+const BLUR_MAX=16;
+const SHARP_MAX=2.8;
+let effectTime=0;
+let visualPositions=[null,null,null];
+const easePower=(v,p)=>Math.pow(Math.max(0,Math.min(1,v)),p);
 let selfieDirty=true;
 let freshGeometry = false;
 let rawGeometry = null;
@@ -73,7 +79,7 @@ const val = id => Number($(id).value);
 for (const input of document.querySelectorAll('input[type=range]')) {
   input.addEventListener('input', () => input.nextElementSibling.value = input.value);
 }
-function reset() { reference = null; smoothed = null; lastComplete = -Infinity; positions = [null,null,null]; freshGeometry=false; }
+function reset() { reference = null; smoothed = null; lastComplete = -Infinity; positions = [null,null,null]; visualPositions=[null,null,null]; effectTime=0; freshGeometry=false; }
 $('reset').onclick = reset;
 $('debug').onclick = () => { debug = !debug; $('debug').textContent = debug ? 'Hide markers' : 'Show markers'; };
 function center(points) {
@@ -176,17 +182,29 @@ function updateColors(markers,points){
       live.push(true);
     }else live.push(false);
   });
-  const red=positions[0], wolf=positions[1], grandma=positions[2];
+  const now=performance.now();
+  const dt=effectTime?Math.min(50,now-effectTime):16;
+  effectTime=now;
+  const k=1-Math.exp(-dt/EFFECT_SMOOTH_MS);
+  visualPositions=positions.map((p,i)=>{
+    if(!p)return visualPositions[i];
+    const old=visualPositions[i] || {x:i===2?0:0.5,y:i===1?1:0.5,angle:p.angle};
+    const da=Math.atan2(Math.sin(p.angle-old.angle),Math.cos(p.angle-old.angle));
+    return {x:old.x+(p.x-old.x)*k,y:old.y+(p.y-old.y)*k,angle:Math.atan2(Math.sin(old.angle+da*k),Math.cos(old.angle+da*k))};
+  });
+  const red=visualPositions[0], wolf=visualPositions[1], grandma=visualPositions[2];
   const hue=red ? red.x*360 : 0;
-  const saturation=red ? (1-red.y)*3 : 1;
+  const saturation=red ? (red.y<=0.5
+    ? 1+2*easePower(1-2*red.y,1.8)
+    : easePower(2*(1-red.y),1.3)) : 1;
   const focus=grandma ? 1-2*grandma.y : 0;
-  const blur=Math.max(0,-focus)*12;
-  const sharp=Math.max(0,focus)*0.85;
+  const blur=easePower(-focus,2.5)*BLUR_MAX;
+  const sharp=easePower(focus,1.8)*SHARP_MAX;
   setEffect('hue','values',hue.toFixed(2));
   setEffect('saturation','values',saturation.toFixed(3));
   setEffect('soften','stdDeviation',blur.toFixed(2));
   setEffect('sharpen','kernelMatrix',`0 ${-sharp} 0 ${-sharp} ${1+4*sharp} ${-sharp} 0 ${-sharp} 0`);
-  const next={zoom:grandma?1+grandma.x:1,intensity:wolf?1-wolf.y:0,style:wolf?wolf.x:0,angle:wolf?wolf.angle:0};
+  const next={resolution:grandma?1-0.9*grandma.x:1,intensity:wolf?easePower(1-wolf.y,2):0,style:wolf?wolf.x:0,angle:wolf?wolf.angle:0};
   if(Object.keys(next).some(k=>Math.abs(next[k]-effectState[k])>0.005)){
     effectState=next; selfieDirty=true;
   }
@@ -229,6 +247,8 @@ const REAR_DURATION=10000;
 const selfie=$('selfie'), selfieCtx=selfie.getContext('2d');
 // A separate original snapshot allows non-destructive effects.
 const original=document.createElement('canvas'), originalCtx=original.getContext('2d',{willReadFrequently:true});
+const processed=document.createElement('canvas'), processedCtx=processed.getContext('2d');
+const lowRes=document.createElement('canvas'), lowResCtx=lowRes.getContext('2d');
 let sourcePixels=null;
 function hash(x,y,s=0){const n=Math.sin(x*127.1+y*311.7+s*74.7)*43758.5453;return n-Math.floor(n);}
 function renderSelfie(){
@@ -237,7 +257,7 @@ function renderSelfie(){
   const w=original.width,h=original.height,src=sourcePixels.data;
   if(selfie.width!==w||selfie.height!==h){selfie.width=w;selfie.height=h;}
   const out=selfieCtx.createImageData(w,h), dst=out.data;
-  const {zoom,intensity,style,angle}=effectState;
+  const {resolution,intensity,style,angle}=effectState;
   // Marker top direction, in surface coordinates; display image is mirrored at capture.
   const dx=Math.sin(angle),dy=-Math.cos(angle), amp=intensity*Math.min(w,h)*0.25;
   const cell=32, band=7;
@@ -260,12 +280,26 @@ function renderSelfie(){
       const floating=organic*edge+Math.sin(x/29+y/41)*0.25;
       shift=amp*((1-style)*line+style*floating);
     }
-    const sx=Math.max(0,Math.min(w-1,Math.round((x-w/2-dx*shift)/zoom+w/2)));
-    const sy=Math.max(0,Math.min(h-1,Math.round((y-h/2-dy*shift)/zoom+h/2)));
-    const a=(sy*w+sx)*4,b=(y*w+x)*4;
-    dst[b]=src[a];dst[b+1]=src[a+1];dst[b+2]=src[a+2];dst[b+3]=255;
+    const sx=Math.max(0,Math.min(w-1,x-dx*shift));
+    const sy=Math.max(0,Math.min(h-1,y-dy*shift));
+    const x0=Math.floor(sx),y0=Math.floor(sy),x1=Math.min(w-1,x0+1),y1=Math.min(h-1,y0+1);
+    const fx=sx-x0,fy=sy-y0,b=(y*w+x)*4;
+    for(let c=0;c<3;c++)dst[b+c]=(src[(y0*w+x0)*4+c]*(1-fx)+src[(y0*w+x1)*4+c]*fx)*(1-fy)+(src[(y1*w+x0)*4+c]*(1-fx)+src[(y1*w+x1)*4+c]*fx)*fy;
+    dst[b+3]=255;
   }
-  selfieCtx.putImageData(out,0,0);
+  // Reduce the processed image, then enlarge it without interpolation.
+  if(resolution >= 0.999){
+    selfieCtx.putImageData(out,0,0);
+  }else{
+    processed.width=w; processed.height=h;
+    processedCtx.putImageData(out,0,0);
+    lowRes.width=Math.max(1,Math.round(w*resolution));
+    lowRes.height=Math.max(1,Math.round(h*resolution));
+    lowResCtx.imageSmoothingEnabled=true;
+    lowResCtx.drawImage(processed,0,0,lowRes.width,lowRes.height);
+    selfieCtx.imageSmoothingEnabled=false;
+    selfieCtx.drawImage(lowRes,0,0,w,h);
+  }
 }
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
 let phase='idle', stopped=false;
