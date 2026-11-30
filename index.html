@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AR Surface Mask V19 — WebGL tracker</title>
+<title>AR Surface Mask V17 — Tracking dots</title>
 <style>
 * { box-sizing: border-box; }
 html, body { margin:0; width:100%; height:100%; overflow:hidden; background:#111; color:white; font:14px Arial,sans-serif; }
@@ -66,13 +66,12 @@ const CORNER_IDS = [10,11,13,12];
 const CHARACTER_IDS = [34,62,213];
 let positions = [null,null,null];
 let effectState={resolution:1, intensity:0, style:0, angle:0};
-const TRACK_FPS=24;
-const REAR_MAX=960;
-const SAT_FULL_X=1.5;
+const EFFECT_SMOOTH_MS=180;
 const BLUR_MAX=10;
 const BLUR_CURVE=4;
-const SHARP_MAX=5;
-
+const SHARP_MAX=2.8;
+let effectTime=0;
+let visualPositions=[null,null,null];
 const easePower=(v,p)=>Math.pow(Math.max(0,Math.min(1,v)),p);
 let selfieDirty=true;
 let freshGeometry = false;
@@ -83,7 +82,7 @@ const val = id => Number($(id).value);
 for (const input of document.querySelectorAll('input[type=range]')) {
   input.addEventListener('input', () => input.nextElementSibling.value = input.value);
 }
-function reset() { reference = null; smoothed = null; lastComplete = -Infinity; positions = [null,null,null]; freshGeometry=false; rawGeometry=null; }
+function reset() { reference = null; smoothed = null; lastComplete = -Infinity; positions = [null,null,null]; visualPositions=[null,null,null]; effectTime=0; freshGeometry=false; }
 $('reset').onclick = reset;
 $('debug').onclick = () => { debug = !debug; $('debug').textContent = debug ? 'Hide markers' : 'Show markers'; };
 function center(points) {
@@ -114,7 +113,8 @@ function transform(p, old, next) {
 // Smooth each marker's four corners in stable ID and corner order.
 function smooth(points) {
   rawGeometry=points;
-  smoothed=points;
+  const k=val('smoothing');
+  smoothed=points.map((p,i)=>smoothed ? {x:smoothed[i].x+(p.x-smoothed[i].x)*k,y:smoothed[i].y+(p.y-smoothed[i].y)*k} : {...p});
   return smoothed;
 }
 function track(markers) {
@@ -129,6 +129,9 @@ function track(markers) {
     lastComplete=now;
     $('status').textContent='4/4 corners — Live tracking';
     return smooth(reference.points);
+  }
+  if(smoothed && now-lastComplete<val('delay')) {
+    $('status').textContent=n+'/4 corners — Holding'; return smoothed;
   }
   if(n===3 && reference) {
     const old=indices.map(i=>reference.centers[i]);
@@ -167,8 +170,8 @@ function surfaceMap(points) {
 }
 function setEffect(id,key,value){const el=$(id);if(el.getAttribute(key)!==String(value))el.setAttribute(key,value);}
 function updateColors(markers,points){
-  // Use the latest valid surface geometry, even when corners are not currently visible.
-  const map=points ? surfaceMap(points):null;
+  // Use unsmoothed geometry for color tracking to avoid camera-motion lag.
+  const map=points && freshGeometry ? surfaceMap(points):null;
   const clamp=v=>Math.max(0,Math.min(1,v));
   const live=[];
   CHARACTER_IDS.forEach((id,i)=>{
@@ -182,24 +185,30 @@ function updateColors(markers,points){
       live.push(true);
     }else live.push(false);
   });
-  const red=positions[0], wolf=positions[1], grandma=positions[2];
-  const hue=red ? red.y*360 : 0;
- const saturation = red ? (
-    red.x <= 0.5
-        ? 2 * Math.pow(Math.max(0, (red.x - 0.025) / 0.475), 0.65)
-        : 2 + 3 * easePower((red.x - 0.5) / 0.5, 1.3)
-) : 1;
+  const now=performance.now();
+  const dt=effectTime?Math.min(50,now-effectTime):16;
+  effectTime=now;
+  const k=1-Math.exp(-dt/EFFECT_SMOOTH_MS);
+  visualPositions=positions.map((p,i)=>{
+    if(!p)return visualPositions[i];
+    const old=visualPositions[i] || {x:i===2?0:0.5,y:i===1?1:0.5,angle:p.angle};
+    const da=Math.atan2(Math.sin(p.angle-old.angle),Math.cos(p.angle-old.angle));
+    return {x:old.x+(p.x-old.x)*k,y:old.y+(p.y-old.y)*k,angle:Math.atan2(Math.sin(old.angle+da*k),Math.cos(old.angle+da*k))};
+  });
+  const red=visualPositions[0], wolf=visualPositions[1], grandma=visualPositions[2];
+  const hue=red ? red.x*360 : 0;
+  const saturation=red ? (red.y<=0.5
+    ? 1+2*easePower(1-2*red.y,1.8)
+    : easePower(2*(1-red.y),1.3)) : 1;
   const focus=grandma ? 1-2*grandma.y : 0;
   const blur=easePower(-focus,BLUR_CURVE)*BLUR_MAX;
   const sharp=easePower(focus,1.8)*SHARP_MAX;
-  if(!gpu){
   setEffect('hue','values',hue.toFixed(2));
   setEffect('saturation','values',saturation.toFixed(3));
   setEffect('soften','stdDeviation',blur.toFixed(2));
   setEffect('sharpen','kernelMatrix',`0 ${-sharp} 0 ${-sharp} ${1+4*sharp} ${-sharp} 0 ${-sharp} 0`);
-  }
-  const next={hue,saturation,blur,sharp,resolution:grandma?1-0.9*grandma.x:1,intensity:wolf?easePower(1-wolf.y,2):0,style:wolf?wolf.x:0,angle:wolf?wolf.angle:0};
-  if(Object.keys(next).some(k=>next[k]!==effectState[k])){
+  const next={resolution:grandma?1-0.9*grandma.x:1,intensity:wolf?easePower(1-wolf.y,2):0,style:wolf?wolf.x:0,angle:wolf?wolf.angle:0};
+  if(Object.keys(next).some(k=>Math.abs(next[k]-effectState[k])>0.005)){
     effectState=next; selfieDirty=true;
   }
   renderSelfie();
@@ -247,116 +256,48 @@ function fit(){if(!canvas.width||!canvas.height)return;const s=Math.min(innerWid
 const rearBuffer=document.createElement('canvas'), rearCtx=rearBuffer.getContext('2d',{willReadFrequently:true});
 function resizeFrame(){
   if(rearBuffer.width && rearBuffer.dataset.ready)return;
-  const s=Math.min(1,REAR_MAX/Math.max(video.videoWidth,video.videoHeight));
+  const s=Math.min(1,960/Math.max(video.videoWidth,video.videoHeight));
   const w=Math.round(video.videoWidth*s),h=Math.round(video.videoHeight*s);
   dotCanvas.width=canvas.width=rearBuffer.width=maskCanvas.width=w;
   dotCanvas.height=canvas.height=rearBuffer.height=maskCanvas.height=h;
   rearBuffer.dataset.ready='yes';fit();
 }
 const REAR_DURATION=10000;
-let selfie=$('selfie');
-let gpu=null;
-function initGPU(){
-  const gl=selfie.getContext('webgl',{alpha:false,antialias:false,depth:false,stencil:false,preserveDrawingBuffer:true});
-  if(!gl)throw Error('WebGL unavailable');
-  function shader(type,source){const sh=gl.createShader(type);gl.shaderSource(sh,source);gl.compileShader(sh);if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(sh));return sh;}
-  const program=gl.createProgram();
-  gl.attachShader(program,shader(gl.VERTEX_SHADER,`attribute vec2 p; varying vec2 uv; void main(){gl_Position=vec4(p,0.,1.);uv=vec2((p.x+1.)*.5,(1.-p.y)*.5);}`));
-  gl.attachShader(program,shader(gl.FRAGMENT_SHADER,`precision mediump float;
-  varying vec2 uv; uniform sampler2D image; uniform vec2 size; uniform float resolution,intensity,style,angle,hue,saturation,blur,sharp;
-  float hash(vec2 p){return fract(sin(dot(mod(p,97.),vec2(12.9898,78.233)))*437.0);}
-  vec3 sampleAt(vec2 q){
-    vec2 grid=max(vec2(1.),floor(size*resolution+.5));
-    q=(floor(clamp(q,0.,.99999)*grid)+.5)/grid;
-    return texture2D(image,clamp(q,0.,1.)).rgb;
-  }
-  vec3 distortAt(vec2 q){
-    if(intensity>.001){
-      vec2 xy=q*size; vec2 dir=vec2(sin(angle),-cos(angle));
-      float line=hash(vec2(floor(dot(xy,vec2(-dir.y,dir.x))/7.),0.))*2.-1.;
-      float organic=0.;
-      if(style>.001){vec2 cell=floor(xy/32.); vec2 local=fract(xy/32.);float best=10.,second=10.;
-      for(int j=-1;j<=1;j++){for(int i=-1;i<=1;i++){vec2 o=vec2(float(i),float(j));vec2 k=cell+o;vec2 d=o+vec2(hash(k),hash(k+19.))-local;float dist=dot(d,d);if(dist<best){second=best;best=dist;organic=hash(k+41.)*2.-1.;}else if(dist<second){second=dist;}}}
-      organic=organic*min(1.,(sqrt(second)-sqrt(best))*3.2)+sin(xy.x/29.+xy.y/41.)*.25;}
-      q-=dir*mix(line,organic,style)*intensity*min(size.x,size.y)*.25/size;
-    }
-    return texture2D(image,clamp(q,0.,1.)).rgb;
-  }
-  void main(){vec3 c=sampleAt(uv);vec2 px=1./size;
-    if(blur>.03){vec2 b=px*blur; c=c*.2+(sampleAt(uv+vec2(b.x,0.))+sampleAt(uv-vec2(b.x,0.))+sampleAt(uv+vec2(0.,b.y))+sampleAt(uv-vec2(0.,b.y)))*.12+(sampleAt(uv+b)+sampleAt(uv-b)+sampleAt(uv+vec2(b.x,-b.y))+sampleAt(uv+vec2(-b.x,b.y)))*.08;}
-    if(sharp>.001){c+=sharp*(4.*c-sampleAt(uv+vec2(px.x,0.))-sampleAt(uv-vec2(px.x,0.))-sampleAt(uv+vec2(0.,px.y))-sampleAt(uv-vec2(0.,px.y)));}
-    float base=dot(clamp(c,0.,1.),vec3(.3,.59,.11));
-    float d=dot(distortAt(uv),vec3(.3,.59,.11));
-    float lum=base+d-2.*base*d;
-    c=texture2D(image,uv).rgb;
-    float a=hue*.0174532925;float co=cos(a),si=sin(a);
-    c=vec3(dot(c,vec3(.213+.787*co-.213*si,.715-.715*co-.715*si,.072-.072*co+.928*si)),dot(c,vec3(.213-.213*co+.143*si,.715+.285*co+.140*si,.072-.072*co-.283*si)),dot(c,vec3(.213-.213*co-.787*si,.715-.715*co+.715*si,.072+.928*co+.072*si)));
-    c=clamp(mix(vec3(dot(c,vec3(.213,.715,.072))),c,saturation),0.,1.);
-    // Color blend: preserve backdrop luminosity, clip chroma to gamut.
-    vec3 weights=vec3(.3,.59,.11);
-    c+=vec3(lum-dot(c,weights));
-    float lo=min(c.r,min(c.g,c.b));
-    if(lo<0.)c=vec3(lum)+(c-vec3(lum))*lum/max(lum-lo,.00001);
-    float hi=max(c.r,max(c.g,c.b));
-    if(hi>1.)c=vec3(lum)+(c-vec3(lum))*(1.-lum)/max(hi-lum,.00001);
-    gl_FragColor=vec4(clamp(c,0.,1.),1.);
-  }`));
-  gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));gl.useProgram(program);
-  const buffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);const loc=gl.getAttribLocation(program,'p');gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
-  const texture=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,texture);for(const k of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,k,gl.CLAMP_TO_EDGE);for(const k of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,k,gl.LINEAR);
-  const uniforms={};for(const k of ['size','resolution','intensity','style','angle','hue','saturation','blur','sharp'])uniforms[k]=gl.getUniformLocation(program,k);
-  gl.uniform1i(gl.getUniformLocation(program,'image'),0);selfie.style.filter='none';return {gl,uniforms,uploaded:false};
-}
-let selfieCtx=null;
-function fallbackGPU(){const old=selfie;selfie=old.cloneNode(false);selfie.style.filter='';old.replaceWith(selfie);gpu=null;selfieCtx=selfie.getContext('2d');if(original.width&&original.height&&hasSnapshot){sourcePixels=originalCtx.getImageData(0,0,original.width,original.height);selfieDirty=true;renderSelfie();}}
-try{gpu=initGPU();}catch(e){console.warn('WebGL fallback',e);const old=selfie;selfie=old.cloneNode(false);old.replaceWith(selfie);selfieCtx=selfie.getContext('2d');}
-selfie.addEventListener('webglcontextlost',e=>{e.preventDefault();fallbackGPU();});
-function renderGPU(){const {gl,uniforms:u}=gpu;const w=original.width,h=original.height;if(selfie.width!==w||selfie.height!==h){selfie.width=w;selfie.height=h;}gl.viewport(0,0,w,h);if(!gpu.uploaded){gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,original);gpu.uploaded=true;}gl.uniform2f(u.size,w,h);const defaults={hue:0,saturation:1,blur:0,sharp:0};for(const k of Object.keys(u))if(k!=='size')gl.uniform1f(u[k],effectState[k]??defaults[k]??0);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);}
-
+const selfie=$('selfie'), selfieCtx=selfie.getContext('2d');
 // A separate original snapshot allows non-destructive effects.
 const original=document.createElement('canvas'), originalCtx=original.getContext('2d',{willReadFrequently:true});
 const processed=document.createElement('canvas'), processedCtx=processed.getContext('2d');
 const lowRes=document.createElement('canvas'), lowResCtx=lowRes.getContext('2d');
-let hasSnapshot=false;
-let sourcePixels=null, organicField=null, outputPixels=null;
+let sourcePixels=null;
 function hash(x,y,s=0){const n=Math.sin(x*127.1+y*311.7+s*74.7)*43758.5453;return n-Math.floor(n);}
 function renderSelfie(){
-  if(!selfieDirty || !hasSnapshot)return;
-  if(gpu){selfieDirty=false;renderGPU();return;}
-  if(!sourcePixels)return;
+  if(!selfieDirty || !sourcePixels)return;
   selfieDirty=false;
   const w=original.width,h=original.height,src=sourcePixels.data;
   if(selfie.width!==w||selfie.height!==h){selfie.width=w;selfie.height=h;}
+  const out=selfieCtx.createImageData(w,h), dst=out.data;
   const {resolution,intensity,style,angle}=effectState;
+  // Marker top direction, in surface coordinates; display image is mirrored at capture.
   const dx=Math.sin(angle),dy=-Math.cos(angle), amp=intensity*Math.min(w,h)*0.25;
   const cell=32, band=7;
-  if(!organicField || organicField.length!==w*h){
-    organicField=new Float32Array(w*h);
-    const seeds=new Map();
-    for(let b=-1;b<=Math.ceil(h/cell);b++)for(let a=-1;a<=Math.ceil(w/cell);a++)seeds.set(a+','+b,[(a+hash(a,b,1))*cell,(b+hash(a,b,2))*cell,hash(a,b,3)*2-1]);
-    for(let y=0;y<h;y++)for(let x=0;x<w;x++){
-      let nearest=Infinity,second=Infinity,organic=0;
-      const gx=Math.floor(x/cell),gy=Math.floor(y/cell);
-      for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){
-        const [px,py,value]=seeds.get((gx+i)+','+(gy+j));
-        const d=(x-px)**2+(y-py)**2;
-        if(d<nearest){second=nearest;nearest=d;organic=value;}else if(d<second)second=d;
-      }
-      organicField[y*w+x]=organic*Math.min(1,(Math.sqrt(second)-Math.sqrt(nearest))/10)+Math.sin(x/29+y/41)*0.25;
-    }
-  }
-  if(!outputPixels || outputPixels.width!==w || outputPixels.height!==h)outputPixels=selfieCtx.createImageData(w,h);
-  const out=intensity>0.001?outputPixels:sourcePixels, dst=out.data;
-  const offset=Math.ceil((w+h)/band)+1;
-  const lines=new Float32Array(2*offset+1);
-  for(let i=-offset;i<=offset;i++)lines[i+offset]=hash(i,0)*2-1;
-  if(intensity>0.001)
+  const seeds=new Map(),lines=new Map();
+  for(let b=-1;b<=Math.ceil(h/cell);b++)for(let a=-1;a<=Math.ceil(w/cell);a++)seeds.set(a+','+b,[(a+hash(a,b,1))*cell,(b+hash(a,b,2))*cell,hash(a,b,3)*2-1]);
+  for(let i=-Math.ceil((w+h)/band);i<=Math.ceil((w+h)/band);i++)lines.set(i,hash(i,0)*2-1);
   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
     let shift=0;
     if(intensity>0.001){
       const cross=-dy*x+dx*y;
-      const line=lines[Math.floor(cross/band)+offset];
-      shift=amp*((1-style)*line+style*organicField[y*w+x]);
+      const line=lines.get(Math.floor(cross/band));
+      let nearest=Infinity,second=Infinity,organic=0;
+      const gx=Math.floor(x/cell),gy=Math.floor(y/cell);
+      for(let j=-1;j<=1;j++)for(let i=-1;i<=1;i++){
+        const a=gx+i,b=gy+j,[px,py,value]=seeds.get(a+','+b);
+        const d=(x-px)**2+(y-py)**2;
+        if(d<nearest){second=nearest;nearest=d;organic=value;}else if(d<second)second=d;
+      }
+      const edge=Math.min(1,(Math.sqrt(second)-Math.sqrt(nearest))/10);
+      const floating=organic*edge+Math.sin(x/29+y/41)*0.25;
+      shift=amp*((1-style)*line+style*floating);
     }
     const sx=Math.max(0,Math.min(w-1,x-dx*shift));
     const sy=Math.max(0,Math.min(h-1,y-dy*shift));
@@ -369,7 +310,7 @@ function renderSelfie(){
   if(resolution >= 0.999){
     selfieCtx.putImageData(out,0,0);
   }else{
-    if(processed.width!==w||processed.height!==h){processed.width=w; processed.height=h;}
+    processed.width=w; processed.height=h;
     processedCtx.putImageData(out,0,0);
     lowRes.width=Math.max(1,Math.round(w*resolution));
     lowRes.height=Math.max(1,Math.round(h*resolution));
@@ -401,27 +342,25 @@ function capture(){
     drawTrackingDots(markers);
   }else if(phase==='front'){
     const scale=Math.min(1,320/Math.max(video.videoWidth,video.videoHeight));
-    organicField=null;
     original.width=Math.max(1,Math.round(video.videoWidth*scale));
     original.height=Math.max(1,Math.round(video.videoHeight*scale));
     originalCtx.setTransform(-1,0,0,1,original.width,0);
     originalCtx.drawImage(video,0,0,original.width,original.height);
-    hasSnapshot=true;
-    if(gpu)gpu.uploaded=false;else sourcePixels=originalCtx.getImageData(0,0,original.width,original.height);
+    sourcePixels=originalCtx.getImageData(0,0,original.width,original.height);
     selfieDirty=true;renderSelfie();
     selfie.style.display='block';$('tint').style.display='none';
   }
 }
 function update(){
   if(stopped)return;
-  if(phase==='rear')try{capture();}catch(e){clearDots();console.error('Capture:',e);}
-  setTimeout(update,1000/TRACK_FPS);
+  try{capture();}catch(e){clearDots();console.error('Capture:',e);}
+  requestAnimationFrame(update);
 }
 async function openCamera(which){
   release();
   const next=await navigator.mediaDevices.getUserMedia({audio:false,video:{
     facingMode:{exact:which==='rear'?'environment':'user'},
-    width:{ideal:which==='rear'?640:320},height:{ideal:which==='rear'?480:240},frameRate:{ideal:15}
+    width:{ideal:which==='rear'?1280:320},height:{ideal:which==='rear'?720:240},frameRate:{ideal:15}
   }});
   if(stopped){next.getTracks().forEach(t=>t.stop());return;}
   stream=next;video.srcObject=stream;await video.play();
