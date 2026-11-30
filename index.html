@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AR Surface Mask V10 — Automatic cameras</title>
+<title>AR Surface Mask V12 — Character effects</title>
 <style>
 * { box-sizing: border-box; }
 html, body { margin:0; width:100%; height:100%; overflow:hidden; background:#111; color:white; font:14px Arial,sans-serif; }
@@ -11,7 +11,8 @@ html, body { margin:0; width:100%; height:100%; overflow:hidden; background:#111
 #canvas { display:block; position:relative; width:100%; height:100%; }
 #selfie { display:none; position:absolute; inset:0; width:100%; height:100%; object-fit:cover; transform:scaleX(-1); }
 #tint { display:none; position:absolute; inset:0; pointer-events:none; mix-blend-mode:color; }
-#stage { isolation:isolate; }
+#stage { isolation:isolate; overflow:hidden; }
+#selfie { filter:url(#characterEffects); }
 #camera { position:fixed; width:1px; height:1px; opacity:0; pointer-events:none; }
 #controls { display:none; }
 #controls { position:fixed; bottom:12px; left:12px; right:12px; padding:12px; border-radius:12px; background:#000d; max-height:45vh; overflow:auto; }
@@ -23,6 +24,15 @@ output { min-width:48px; text-align:right; }
 </style>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute;pointer-events:none" xmlns="http://www.w3.org/2000/svg"><defs>
+<filter id="characterEffects" x="-30%" y="-30%" width="160%" height="160%" color-interpolation-filters="sRGB">
+<feTurbulence id="warpNoise" type="fractalNoise" baseFrequency="0.015 0.025" numOctaves="2" seed="7" result="noise"/>
+<feDisplacementMap id="warp" in="SourceGraphic" in2="noise" scale="0" xChannelSelector="R" yChannelSelector="G" result="warped"/>
+<feGaussianBlur id="soften" in="warped" stdDeviation="0" result="soft"/>
+<feConvolveMatrix id="sharpen" in="soft" order="3" kernelMatrix="0 0 0 0 1 0 0 0 0" divisor="1" edgeMode="duplicate" preserveAlpha="true" result="detail"/>
+<feColorMatrix id="hue" in="detail" type="hueRotate" values="0" result="colored"/>
+<feColorMatrix id="saturation" in="colored" type="saturate" values="1"/>
+</filter></defs></svg>
 <video id="camera" autoplay muted playsinline></video>
 <div id="stage"><canvas id="selfie"></canvas><div id="tint"></div><canvas id="canvas"></canvas></div>
 <div id="controls">
@@ -54,7 +64,6 @@ const ctx = canvas.getContext('2d', {willReadFrequently:true});
 // Physical order: top-left, top-right, bottom-right, bottom-left.
 const CORNER_IDS = [10,11,13,12];
 const CHARACTER_IDS = [34,62,213];
-let channels = [128,128,128];
 let positions = [null,null,null];
 let freshGeometry = false;
 let rawGeometry = null;
@@ -64,7 +73,7 @@ const val = id => Number($(id).value);
 for (const input of document.querySelectorAll('input[type=range]')) {
   input.addEventListener('input', () => input.nextElementSibling.value = input.value);
 }
-function reset() { reference = null; smoothed = null; lastComplete = -Infinity; channels = [128,128,128]; positions = [null,null,null]; freshGeometry=false; }
+function reset() { reference = null; smoothed = null; lastComplete = -Infinity; positions = [null,null,null]; freshGeometry=false; }
 $('reset').onclick = reset;
 $('debug').onclick = () => { debug = !debug; $('debug').textContent = debug ? 'Hide markers' : 'Show markers'; };
 function center(points) {
@@ -150,6 +159,7 @@ function surfaceMap(points) {
   const h=rows.map(r=>r[8]);
   return ({x,y})=>{const d=h[6]*x+h[7]*y+1;if(Math.abs(d)<1e-9)return null;return {x:(h[0]*x+h[1]*y+h[2])/d,y:(h[3]*x+h[4]*y+h[5])/d};};
 }
+function setEffect(id,key,value){const el=$(id);if(el.getAttribute(key)!==String(value))el.setAttribute(key,value);}
 function updateColors(markers,points){
   // Use unsmoothed geometry for color tracking to avoid camera-motion lag.
   const map=points && freshGeometry ? surfaceMap(points):null;
@@ -160,15 +170,28 @@ function updateColors(markers,points){
     const p=m && map ? map(markerCenter(m)):null;
     if(p && Number.isFinite(p.x) && Number.isFinite(p.y)){
       positions[i]={x:clamp(p.x),y:clamp(p.y)};
-      channels[i]=Math.round(255*(positions[i].x+positions[i].y)/2);
       live.push(true);
     }else live.push(false);
   });
-  const color='rgb('+channels.join(',')+')';
-  stage.style.background=color;
-  $('tint').style.backgroundColor=color;
-  $('tint').style.opacity=val('tintStrength');
-  $('rgb').textContent=CHARACTER_IDS.map((id,i)=>['R','G','B'][i]+' '+channels[i]+(live[i]?'':' (held)')).join(' | ');
+  // Redhead: horizontal hue, vertical saturation.
+  // Grandma: horizontal sharpness-to-blur, vertical effect strength.
+  // Wolf: horizontal distortion strength, vertical noise frequency.
+  const red=positions[0], wolf=positions[1], grandma=positions[2];
+  const hue=red ? red.x*360 : 0;
+  const saturation=red ? 0.25+red.y*2.25 : 1;
+  const focus=grandma ? (grandma.x*2-1)*(0.25+0.75*grandma.y) : 0;
+  const blur=Math.max(0,focus)*12;
+  const sharp=Math.max(0,-focus)*0.85;
+  const warp=wolf ? wolf.x*90 : 0;
+  const frequency=wolf ? 0.004+wolf.y*0.045 : 0.015;
+  setEffect('hue','values',hue.toFixed(2));
+  setEffect('saturation','values',saturation.toFixed(3));
+  setEffect('soften','stdDeviation',blur.toFixed(2));
+  setEffect('sharpen','kernelMatrix',`0 ${-sharp} 0 ${-sharp} ${1+4*sharp} ${-sharp} 0 ${-sharp} 0`);
+  setEffect('warp','scale',warp.toFixed(2));
+  setEffect('warpNoise','baseFrequency',`${frequency.toFixed(4)} ${(frequency*1.5).toFixed(4)}`);
+  stage.style.background=red ? `hsl(${hue},${Math.min(100,saturation*50)}%,50%)` : '#888';
+  $('rgb').textContent=`Hue ${hue.toFixed(0)} | Blur ${blur.toFixed(1)} | Sharp ${sharp.toFixed(2)} | Warp ${warp.toFixed(0)}`;
 }
 
 function path(points) {
@@ -224,7 +247,7 @@ function capture(){
   }else if(phase==='front'){
     if(selfie.width!==video.videoWidth || selfie.height!==video.videoHeight){selfie.width=video.videoWidth;selfie.height=video.videoHeight;}
     selfieCtx.drawImage(video,0,0);
-    selfie.style.display='block';$('tint').style.display='block';
+    selfie.style.display='block';$('tint').style.display='none';
   }
 }
 function update(){
