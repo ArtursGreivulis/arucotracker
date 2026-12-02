@@ -8,9 +8,12 @@
 * { box-sizing: border-box; }
 html, body { margin:0; width:100%; height:100%; overflow:hidden; background:#111; color:white; font:14px Arial,sans-serif; }
 #stage { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); background:conic-gradient(#999 25%,#eee 0 50%,#999 0 75%,#eee 0) 0 0 / 32px 32px; }
-#effectHUD { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; right:12px; text-align:left; visibility:visible; position:fixed; top:12px; left:12px; z-index:1000; color:white; font:12px/1.35 Arial,sans-serif; text-shadow:none; pointer-events:none; }
-#effectHUD div { min-width:0; }
-#effectHUD span { white-space:pre-line; font-variant-numeric:tabular-nums; }
+#effectHUD { position:fixed; top: max(16px, env(safe-area-inset-top)); left:5%; right:5%; z-index:1000; color:white; font:12px/1.3 Arial,sans-serif; pointer-events:none; text-align:left; font-variant-numeric:tabular-nums; border-top:1px solid #fff9; }
+.hudRow { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); align-items:center; gap:4px; padding:5px 0; border-bottom:1px solid #fff9; }
+.hudRow span { min-width:0; } .hudDash { height:1px; background:#fff9; width:65%; } .hudDash.wide { grid-column:4/6; width:80%; }
+#shotCountdown { position:fixed; bottom: max(12px,env(safe-area-inset-bottom)); left:50%; transform:translateX(-50%); height:44px; display:grid; place-items:center; z-index:1001; font:12px Arial,sans-serif; pointer-events:none; }
+#savePhoto { position:fixed; bottom:max(12px,env(safe-area-inset-bottom)); right:max(12px,env(safe-area-inset-right)); z-index:1001; width:44px; height:44px; padding:0; margin:0; background:transparent; color:white; display:grid; place-items:center; border:0; cursor:pointer; }
+#savePhoto svg { width:24px; height:24px; } body.ui-hidden #shotCountdown, body.ui-hidden #savePhoto { display:none; }
 #trackingDots { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:2; }
 #canvas { display:block; position:relative; width:100%; height:100%; }
 #selfie { display:none; position:absolute; inset:0; width:100%; height:100%; object-fit:cover;  }
@@ -47,13 +50,13 @@ body.ui-hidden #trackingDots, body.ui-hidden #controls { visibility:hidden; }
 </filter></defs></svg>
 <video id="camera" autoplay muted playsinline></video>
 <div id="stage"><canvas id="selfie"></canvas><div id="tint"></div><canvas id="canvas"></canvas><canvas id="trackingDots"></canvas></div>
-<div id="effectHUD"><div>Green<br><span id="greenValues">Distort 0%
-Style 0%</span></div><div>Red<br><span id="redValues">Hue 0°
-Sat 100%
-Inv 0%</span></div><div>Blue<br><span id="blueValues">Res 100%
-Blur 0%
-Sharp 0%
-Stretch 0%</span></div></div>
+<div id="effectHUD">
+<div class="hudRow"><span>Blue</span><span id="resValue">Res 100%</span><span id="blurValue">Blur 0%</span><span id="sharpValue">Sharp 0%</span><span id="stretchValue">Stretch 0%</span></div>
+<div class="hudRow"><span>Red</span><span id="hueValue">Hue 0°</span><span id="satValue">Sat 100%</span><span id="invValue">Inv 0%</span><span class="hudDash"></span></div>
+<div class="hudRow"><span>Green</span><span id="distortValue">Distort 0%</span><span id="styleValue">Style 0%</span><span class="hudDash wide"></span></div>
+</div>
+<div id="shotCountdown">Starting camera</div>
+<button id="savePhoto" type="button" aria-label="Save AR image"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 6h4l2-3h6l2 3h4v15H3z"/><circle cx="12" cy="13" r="4"/></svg></button>
 <button id="uiToggle" type="button" aria-label="Hide tracking interface" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="eyeSlash" d="M3 3l18 18"/></svg></button>
 <div id="controls">
 <button id="start">Start camera</button>
@@ -318,9 +321,8 @@ function updateColors(markers,points){
   if(Object.keys(next).some(k=>Math.abs(next[k]-effectState[k])>0.005)){
     effectState=next; selfieDirty=true;
   }
-  $('greenValues').textContent=`Distort ${Math.round(effectState.intensity*100)}%\nStyle ${Math.round(effectState.style*100)}%`;
-  $('blueValues').textContent=`Res ${Math.round(effectState.resolution*100)}%\nBlur ${Math.round(blur/BLUR_MAX*100)}%\nSharp ${Math.round(sharp/SHARP_MAX*100)}%\nStretch ${Math.round(Math.abs(effectState.stretch)*100)}%${effectState.stretch>0.005?" H":effectState.stretch< -0.005?" V":""}`;
-  $('redValues').textContent=`Hue ${Math.round(hue)}°\nSat ${Math.round(saturation*100)}%\nInv ${Math.round(inversion*100)}%`;
+  const values={resValue:`Res ${Math.round(effectState.resolution*100)}%`,blurValue:`Blur ${Math.round(blur/BLUR_MAX*100)}%`,sharpValue:`Sharp ${Math.round(sharp/SHARP_MAX*100)}%`,stretchValue:`Stretch ${Math.round(Math.abs(effectState.stretch)*100)}%${effectState.stretch>0.005?' H':effectState.stretch< -0.005?' V':''}`,hueValue:`Hue ${Math.round(hue)}°`,satValue:`Sat ${Math.round(saturation*100)}%`,invValue:`Inv ${Math.round(inversion*100)}%`,distortValue:`Distort ${Math.round(effectState.intensity*100)}%`,styleValue:`Style ${Math.round(effectState.style*100)}%`};
+  for(const [id,value] of Object.entries(values))if($(id).textContent!==value)$(id).textContent=value;
   renderSelfie();
   stage.style.background=red ? `hsl(${hue},${Math.min(100,saturation*50)}%,50%)` : '#888';
 
@@ -407,13 +409,19 @@ function fit(){if(!canvas.width||!canvas.height)return;const s=Math.min(innerWid
 const rearBuffer=document.createElement('canvas'), rearCtx=rearBuffer.getContext('2d',{willReadFrequently:true});
 function resizeFrame(){
   if(rearBuffer.width && rearBuffer.dataset.ready)return;
-  const s=Math.min(1,960/Math.max(video.videoWidth,video.videoHeight));
+  const s=Math.min(1,640/Math.max(video.videoWidth,video.videoHeight));
   const w=Math.round(video.videoWidth*s),h=Math.round(video.videoHeight*s);
   dotCanvas.width=canvas.width=rearBuffer.width=maskCanvas.width=w;
   dotCanvas.height=canvas.height=rearBuffer.height=maskCanvas.height=h;
   rearBuffer.dataset.ready='yes';fit();
 }
 const REAR_DURATION=10000;
+let nextShotAt=0;
+function updateCountdown(){
+ const text=nextShotAt?`Next shot in ${Math.max(0,Math.ceil((nextShotAt-performance.now())/1000))}`:'Taking selfie…';
+ if($('shotCountdown').textContent!==text)$('shotCountdown').textContent=text;
+}
+
 const selfie=$('selfie'), selfieCtx=selfie.getContext('2d');
 // A separate original snapshot allows non-destructive effects.
 const original=document.createElement('canvas'), originalCtx=original.getContext('2d',{willReadFrequently:true});
@@ -557,6 +565,7 @@ function capture(){
 }
 function update(){
   if(stopped)return;
+  updateCountdown();
   try{capture();}catch(e){clearDots();console.error('Capture:',e);}
   requestAnimationFrame(update);
 }
@@ -583,12 +592,44 @@ async function openCamera(which){
 async function alternate(){
   let which='front';
   while(!stopped){
-    try{await openCamera(which);if(!stopped && which==='rear')await wait(REAR_DURATION);}
+    try{await openCamera(which);if(!stopped && which==='rear'){nextShotAt=performance.now()+REAR_DURATION;await wait(REAR_DURATION);nextShotAt=0;}}
     catch(e){console.error(which,e);release();if(e.name==='NotAllowedError'||!navigator.mediaDevices){stopped=true;break;}await wait(1000);}
     which=which==='rear'?'front':'rear';
   }
   release();
 }
+// Export the clean AR stage, without tracking annotations.
+let pendingPhoto=null;
+function downloadPhoto(file){const url=URL.createObjectURL(file);const a=document.createElement('a');a.href=url;a.download=file.name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);}
+async function deliverPhoto(file){
+ if(navigator.canShare?.({files:[file]}) && navigator.share){
+   try{await navigator.share({files:[file]});return;}catch(e){if(e.name==='AbortError')return;}
+ }
+ downloadPhoto(file);
+}
+$('savePhoto').onclick=async()=>{
+ if(pendingPhoto){const file=pendingPhoto;pendingPhoto=null;$('savePhoto').setAttribute('aria-label','Save AR image');await deliverPhoto(file);return;}
+ if(!rearBuffer.dataset.ready)return;
+ const button=$('savePhoto');button.disabled=true;
+ try{
+   const out=document.createElement('canvas');out.width=canvas.width;out.height=canvas.height;
+   const c=out.getContext('2d');c.fillStyle=getComputedStyle(stage).backgroundColor||'#888';c.fillRect(0,0,out.width,out.height);
+   const rear=document.createElement('canvas');rear.width=out.width;rear.height=out.height;rear.getContext('2d').drawImage(canvas,0,0);
+   if(selfie.style.display==='block' && sourcePixels){
+     const w=out.width,h=out.height,scale=Math.max(w/selfie.width,h/selfie.height),iw=selfie.width*scale,ih=selfie.height*scale;
+     const filter=$('characterEffects').outerHTML;
+     const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><defs>${filter}</defs><image href="${selfie.toDataURL('image/png')}" x="${(w-iw)/2}" y="${(h-ih)/2}" width="${iw}" height="${ih}" preserveAspectRatio="none" style="image-rendering:pixelated" filter="url(#characterEffects)"/></svg>`;
+     const url=URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'}));
+     try{const img=new Image();img.src=url;await img.decode();c.drawImage(img,0,0);}finally{URL.revokeObjectURL(url);}
+   }
+   c.drawImage(rear,0,0);
+   const blob=await new Promise(resolve=>out.toBlob(resolve,'image/png'));
+   if(!blob)throw new Error('Image export failed');
+   const file=new File([blob],`AR-${new Date().toISOString().replace(/[:.]/g,'-')}.png`,{type:'image/png'});
+   if(navigator.canShare?.({files:[file]}) && navigator.share && navigator.userActivation && !navigator.userActivation.isActive){pendingPhoto=file;button.setAttribute('aria-label','Tap again to share saved image');alert('Image ready. Tap the camera icon again to save or share.');}
+   else await deliverPhoto(file);
+ }catch(e){console.error('Photo export:',e);alert('Could not export the AR image in this browser.');}finally{button.disabled=false;}
+};
 window.addEventListener('resize',fit);
 window.addEventListener('pagehide',()=>{stopped=true;release();});
 if(typeof AR==='undefined'){console.error('ArUco library failed to load');}
