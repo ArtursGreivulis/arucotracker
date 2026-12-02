@@ -67,6 +67,7 @@ const dotCanvas = $('trackingDots'), dotCtx = dotCanvas.getContext('2d');
 const ctx = canvas.getContext('2d', {willReadFrequently:true});
 // Physical order: top-left, top-right, bottom-right, bottom-left.
 const CORNER_ID = 1;
+const CORNER_IDS = [1, 256];
 // Clockwise rotations relative to the original bottom-left marker.
 const CORNER_TURNS = [1,2,3,0];
 const CORNER_QUADRANT_TOLERANCE = 10 * Math.PI / 180;
@@ -186,7 +187,7 @@ function assignCorners(detected){
 function track(markers) {
   const now=performance.now();
   freshGeometry=false;
-  const detected=markers.filter(m=>m.id===CORNER_ID), n=detected.length;
+  const detected=markers.filter(m=>CORNER_IDS.includes(m.id)), n=detected.length;
   if(n===4 || (n===3 && reference && now-lastComplete>=val('delay'))){
     const assigned=assignCorners(detected);
     if(assigned){
@@ -302,7 +303,13 @@ function mask(points) {
 }
 const maskCanvas=document.createElement('canvas'), maskCtx=maskCanvas.getContext('2d');
 // Live detection indicators, independent of remembered marker positions.
-const DOT_COLORS = {0:'#ef4444',682:'#22c55e',80:'#3b82f6',1:'#ffffff'};
+const DOT_COLORS = {
+    0:'#ef4444',
+    682:'#22c55e',
+    80:'#3b82f6',
+    1:'#ffffff',
+    256:'#ffffff'
+};
 const DOT_RADIUS = 3; // CSS pixels
 function clearDots(){dotCtx.clearRect(0,0,dotCanvas.width,dotCanvas.height);}
 function drawTrackingDots(markers){
@@ -436,7 +443,7 @@ function installCornerRecovery(det){
   det.detect=function(image){
     recovered=[];
     const markers=detect.call(this,image);
-    let count=markers.filter(m=>m.id===CORNER_ID).length;
+    let count=markers.filter(m=>CORNER_IDS.includes(m.id)).length;
     if(count>=4)return markers;
     for(const m of recovered.sort((a,b)=>a.errors-b.errors)){
       if(count>=4)break;
