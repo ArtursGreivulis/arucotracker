@@ -397,6 +397,58 @@ function release(){
   if(stream)stream.getTracks().forEach(t=>t.stop());
   stream=null;video.srcObject=null;
 }
+// Corner-only recovery: retain the original decoder for all valid IDs.
+const CORNER_BIT_ERRORS = 2;
+function installCornerRecovery(det){
+  const strict = det.getMarker;
+  let recovered = [];
+  det.getMarker = function(image, candidate){
+    const marker = strict.call(this,image,candidate);
+    if(marker) return marker;
+    const cell = Math.floor(image.width/7);
+    if(cell<1) return null;
+    let bits=[];
+    for(let y=0;y<7;y++){
+      const row=[];
+      for(let x=0;x<7;x++){
+        const white=CV.countNonZero(image,{x:x*cell,y:y*cell,width:cell,height:cell}) > cell*cell/2;
+        if(x===0||x===6||y===0||y===6){if(white)return null;}
+        else row.push(white?1:0);
+      }
+      if(y>0&&y<6)bits.push(row);
+    }
+    // Original ArUco dictionary: ID 1 = four 00 rows and one 01 row.
+    const expected=[[1,0,0,0,0],[1,0,0,0,0],[1,0,0,0,0],[1,0,0,0,0],[1,0,1,1,1]];
+    let best=26, rotation=0, ties=0;
+    for(let r=0;r<4;r++){
+      let errors=0;
+      for(let y=0;y<5;y++)for(let x=0;x<5;x++)errors+=bits[y][x]!==expected[y][x]?1:0;
+      if(errors<best){best=errors;rotation=r;ties=1;}else if(errors===best)ties++;
+      bits=Array.from({length:5},(_,y)=>Array.from({length:5},(_,x)=>bits[4-x][y]));
+    }
+    if(best<=CORNER_BIT_ERRORS && ties===1){
+      const corners=Array.from({length:4},(_,i)=>({...candidate[(i+4-rotation)%4]}));
+      recovered.push({id:CORNER_ID,corners,errors:best});
+    }
+    return null;
+  };
+  const detect=det.detect;
+  det.detect=function(image){
+    recovered=[];
+    const markers=detect.call(this,image);
+    let count=markers.filter(m=>m.id===CORNER_ID).length;
+    if(count>=4)return markers;
+    for(const m of recovered.sort((a,b)=>a.errors-b.errors)){
+      if(count>=4)break;
+      const c=markerCenter(m);
+      const size=Math.hypot(m.corners[0].x-m.corners[1].x,m.corners[0].y-m.corners[1].y);
+      if(markers.some(other=>{const p=markerCenter(other);return Math.hypot(c.x-p.x,c.y-p.y)<size*0.6;}))continue;
+      markers.push(m);count++;
+    }
+    return markers;
+  };
+}
+
 function capture(){
   if(!stream || video.readyState<2 || !video.videoWidth || stream.getVideoTracks().every(t=>t.muted || t.readyState!=='live')){clearDots();return;}
   if(phase==='rear'){
@@ -457,7 +509,7 @@ async function alternate(){
 window.addEventListener('resize',fit);
 window.addEventListener('pagehide',()=>{stopped=true;release();});
 if(typeof AR==='undefined'){console.error('ArUco library failed to load');}
-else{detector=new AR.Detector();reset();update();alternate();}
+else{detector=new AR.Detector();installCornerRecovery(detector);reset();update();alternate();}
 </script>
 </body>
 </html>
