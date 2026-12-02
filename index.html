@@ -8,13 +8,13 @@
 * { box-sizing: border-box; }
 html, body { margin:0; width:100%; height:100%; overflow:hidden; background:#111; color:white; font:14px Arial,sans-serif; }
 #stage { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); background:conic-gradient(#999 25%,#eee 0 50%,#999 0 75%,#eee 0) 0 0 / 32px 32px; }
-#effectHUD { position:fixed; top:max(10px,env(safe-area-inset-top)); left:10px; z-index:10; color:white; font:11px/1.35 Arial,sans-serif; text-shadow:0 1px 3px #000,0 0 3px #000; pointer-events:none; }
+#effectHUD { display:block; visibility:visible; position:fixed; top:12px; left:12px; z-index:1000; color:white; font:12px/1.35 Arial,sans-serif; text-shadow:0 1px 3px #000,0 0 3px #000; pointer-events:none; }
 #effectHUD div { margin-bottom:5px; }
 #trackingDots { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:2; }
 #canvas { display:block; position:relative; width:100%; height:100%; }
 #selfie { display:none; position:absolute; inset:0; width:100%; height:100%; object-fit:cover;  }
 #tint { display:none; position:absolute; inset:0; pointer-events:none; mix-blend-mode:color; }
-#stage { isolation:isolate; overflow:hidden; }
+#stage { isolation:isolate; overflow:hidden; z-index:0; }
 #selfie { filter:url(#characterEffects); image-rendering:pixelated; }
 #camera { position:fixed; width:1px; height:1px; opacity:0; pointer-events:none; }
 #controls { display:none; }
@@ -24,6 +24,12 @@ label { display:flex; align-items:center; gap:8px; margin:8px 0; }
 input[type=range] { flex:1; min-width:60px; }
 output { min-width:48px; text-align:right; }
 #status { margin-top:8px; }
+#uiToggle { position:fixed; bottom:max(12px,env(safe-area-inset-bottom)); left:max(12px,env(safe-area-inset-left)); z-index:1001; width:44px; height:44px; padding:0; margin:0; border:1px solid #ffffff70; border-radius:50%; background:#0008; color:white; display:grid; place-items:center; touch-action:manipulation; cursor:pointer; }
+#uiToggle svg { width:22px; height:22px; }
+#uiToggle .eyeSlash { display:none; }
+body.ui-hidden #uiToggle .eyeSlash { display:block; }
+body.ui-hidden #effectHUD { display:none; }
+body.ui-hidden #trackingDots, body.ui-hidden #controls { visibility:hidden; }
 </style>
 </head>
 <body>
@@ -41,6 +47,7 @@ output { min-width:48px; text-align:right; }
 <video id="camera" autoplay muted playsinline></video>
 <div id="stage"><canvas id="selfie"></canvas><div id="tint"></div><canvas id="canvas"></canvas><canvas id="trackingDots"></canvas></div>
 <div id="effectHUD"><div>Green - Distortion<br><span id="greenValues">0%</span></div><div>Blue - Resolution<br><span id="blueValues">100%</span></div><div>Red - Color<br><span id="redValues">Hue 0° · Sat 100% · Inv 0%</span></div></div>
+<button id="uiToggle" type="button" aria-label="Hide tracking interface" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="eyeSlash" d="M3 3l18 18"/></svg></button>
 <div id="controls">
 <button id="start">Start camera</button>
 <button id="scan">Scan cameras</button>
@@ -89,6 +96,13 @@ let selfieDirty=true;
 let freshGeometry = false;
 let rawGeometry = null;
 let detector, stream, running = false, debug = false;
+let uiVisible = true;
+$('uiToggle').addEventListener('click',()=>{
+  uiVisible=!uiVisible;
+  document.body.classList.toggle('ui-hidden',!uiVisible);
+  $('uiToggle').setAttribute('aria-pressed',String(!uiVisible));
+  $('uiToggle').setAttribute('aria-label',uiVisible?'Hide tracking interface':'Show tracking interface');
+});
 let reference = null, smoothed = null, lastComplete = -Infinity;
 const val = id => Number($(id).value);
 for (const input of document.querySelectorAll('input[type=range]')) {
@@ -328,7 +342,7 @@ function mask(points) {
   maskCtx.fillStyle='black'; maskCtx.fill();
   if(val('padding')>0){maskCtx.strokeStyle='black';maskCtx.lineWidth=2*val('padding');maskCtx.lineJoin='round';maskCtx.stroke();}
   ctx.globalCompositeOperation='destination-out'; ctx.globalAlpha=val('opacity'); ctx.drawImage(maskCanvas,0,0); ctx.restore();
-  if(debug){path(boundary);ctx.strokeStyle='#ff00ff';ctx.lineWidth=2;ctx.stroke();}
+  if(debug && uiVisible){path(boundary);ctx.strokeStyle='#ff00ff';ctx.lineWidth=2;ctx.stroke();}
 }
 const maskCanvas=document.createElement('canvas'), maskCtx=maskCanvas.getContext('2d');
 // Live detection indicators, independent of remembered marker positions.
@@ -510,7 +524,7 @@ function capture(){
     ctx.clearRect(0,0,canvas.width,canvas.height);
     ctx.drawImage(rearBuffer,0,0);
     if(points)mask(points);
-    if(debug)drawMarkers(markers);
+    if(debug && uiVisible)drawMarkers(markers);
     drawTrackingDots(markers);
     drawCornerBrackets(points,markers);
   }else if(phase==='front'){
