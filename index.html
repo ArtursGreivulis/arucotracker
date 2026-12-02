@@ -8,8 +8,9 @@
 * { box-sizing: border-box; }
 html, body { margin:0; width:100%; height:100%; overflow:hidden; background:#111; color:white; font:14px Arial,sans-serif; }
 #stage { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); background:conic-gradient(#999 25%,#eee 0 50%,#999 0 75%,#eee 0) 0 0 / 32px 32px; }
-#effectHUD { display:block; visibility:visible; position:fixed; top:12px; left:12px; z-index:1000; color:white; font:12px/1.35 Arial,sans-serif; text-shadow:0 1px 3px #000,0 0 3px #000; pointer-events:none; }
-#effectHUD div { margin-bottom:5px; }
+#effectHUD { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; right:12px; text-align:left; visibility:visible; position:fixed; top:12px; left:12px; z-index:1000; color:white; font:12px/1.35 Arial,sans-serif; text-shadow:none; pointer-events:none; }
+#effectHUD div { min-width:0; }
+#effectHUD span { white-space:pre-line; font-variant-numeric:tabular-nums; }
 #trackingDots { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:2; }
 #canvas { display:block; position:relative; width:100%; height:100%; }
 #selfie { display:none; position:absolute; inset:0; width:100%; height:100%; object-fit:cover;  }
@@ -24,7 +25,7 @@ label { display:flex; align-items:center; gap:8px; margin:8px 0; }
 input[type=range] { flex:1; min-width:60px; }
 output { min-width:48px; text-align:right; }
 #status { margin-top:8px; }
-#uiToggle { position:fixed; bottom:max(12px,env(safe-area-inset-bottom)); left:max(12px,env(safe-area-inset-left)); z-index:1001; width:44px; height:44px; padding:0; margin:0; border:1px solid #ffffff70; border-radius:50%; background:#0008; color:white; display:grid; place-items:center; touch-action:manipulation; cursor:pointer; }
+#uiToggle { position:fixed; bottom:max(12px,env(safe-area-inset-bottom)); left:max(12px,env(safe-area-inset-left)); z-index:1001; width:44px; height:44px; padding:0; margin:0; border:0; border-radius:50%; background:transparent; -webkit-tap-highlight-color:transparent; color:white; display:grid; place-items:center; touch-action:manipulation; cursor:pointer; }
 #uiToggle svg { width:22px; height:22px; }
 #uiToggle .eyeSlash { display:none; }
 body.ui-hidden #uiToggle .eyeSlash { display:block; }
@@ -46,7 +47,13 @@ body.ui-hidden #trackingDots, body.ui-hidden #controls { visibility:hidden; }
 </filter></defs></svg>
 <video id="camera" autoplay muted playsinline></video>
 <div id="stage"><canvas id="selfie"></canvas><div id="tint"></div><canvas id="canvas"></canvas><canvas id="trackingDots"></canvas></div>
-<div id="effectHUD"><div>Green - Distortion<br><span id="greenValues">0%</span></div><div>Blue - Resolution<br><span id="blueValues">100%</span></div><div>Red - Color<br><span id="redValues">Hue 0° · Sat 100% · Inv 0%</span></div></div>
+<div id="effectHUD"><div>Green<br><span id="greenValues">Distort 0%
+Style 0%</span></div><div>Red<br><span id="redValues">Hue 0°
+Sat 100%
+Inv 0%</span></div><div>Blue<br><span id="blueValues">Res 100%
+Blur 0%
+Sharp 0%
+Stretch 0%</span></div></div>
 <button id="uiToggle" type="button" aria-label="Hide tracking interface" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="eyeSlash" d="M3 3l18 18"/></svg></button>
 <div id="controls">
 <button id="start">Start camera</button>
@@ -84,7 +91,7 @@ const CORNER_SLOT_IDS = [1,256,1,256];
 const CORNER_QUADRANT_TOLERANCE = 10 * Math.PI / 180;
 const CHARACTER_IDS = [0,682,80];
 let positions = [null,null,null];
-let effectState={resolution:1, intensity:0, style:0, angle:0};
+let effectState={stretch:0,resolution:1, intensity:0, style:0, angle:0};
 const EFFECT_SMOOTH_MS=130;
 const BLUR_MAX=10/2.5;
 const BLUR_CURVE=4;
@@ -307,13 +314,13 @@ function updateColors(markers,points){
   }
   setEffect('soften','stdDeviation',blur.toFixed(2));
   setEffect('sharpen','kernelMatrix',`0 ${-sharp} 0 ${-sharp} ${1+4*sharp} ${-sharp} 0 ${-sharp} 0`);
-  const next={resolution:grandma?1-0.6*grandma.x:1,intensity:wolf?easePower(1-wolf.y,2):0,style:wolf?wolf.x:0,angle:wolf?wolf.angle:0};
+  const next={stretch:grandma?Math.sin(grandma.angle):0,resolution:grandma?1-0.6*grandma.x:1,intensity:wolf?easePower(1-wolf.y,2):0,style:wolf?wolf.x:0,angle:wolf?wolf.angle:0};
   if(Object.keys(next).some(k=>Math.abs(next[k]-effectState[k])>0.005)){
     effectState=next; selfieDirty=true;
   }
-  $('greenValues').textContent=`Intensity ${Math.round(effectState.intensity*100)}% · Style ${Math.round(effectState.style*100)}%`;
-  $('blueValues').textContent=`${Math.round(effectState.resolution*100)}% · Blur ${blur.toFixed(1)} · Sharp ${sharp.toFixed(1)}`;
-  $('redValues').textContent=`Hue ${Math.round(hue)}° · Sat ${Math.round(saturation*100)}% · Inv ${Math.round(inversion*100)}%`;
+  $('greenValues').textContent=`Distort ${Math.round(effectState.intensity*100)}%\nStyle ${Math.round(effectState.style*100)}%`;
+  $('blueValues').textContent=`Res ${Math.round(effectState.resolution*100)}%\nBlur ${Math.round(blur/BLUR_MAX*100)}%\nSharp ${Math.round(sharp/SHARP_MAX*100)}%\nStretch ${Math.round(Math.abs(effectState.stretch)*100)}%${effectState.stretch>0.005?" H":effectState.stretch< -0.005?" V":""}`;
+  $('redValues').textContent=`Hue ${Math.round(hue)}°\nSat ${Math.round(saturation*100)}%\nInv ${Math.round(inversion*100)}%`;
   renderSelfie();
   stage.style.background=red ? `hsl(${hue},${Math.min(100,saturation*50)}%,50%)` : '#888';
 
@@ -365,7 +372,17 @@ function drawTrackingDots(markers){
     dotCtx.beginPath();
     dotCtx.arc(p.x,p.y,DOT_RADIUS/scale,0,Math.PI*2);
     dotCtx.fillStyle=DOT_COLORS[m.id];dotCtx.fill();
-    dotCtx.strokeStyle='#222';dotCtx.lineWidth=1/scale;dotCtx.stroke();
+    const top=center(m.corners.slice(0,2));
+    const dx=top.x-p.x,dy=top.y-p.y,d=Math.hypot(dx,dy);
+    if(d>0){
+      const ux=dx/d,uy=dy/d, length=18/scale, head=5/scale;
+      const x=p.x+ux*length,y=p.y+uy*length;
+      dotCtx.strokeStyle=DOT_COLORS[m.id];dotCtx.lineWidth=1.5/scale;
+      dotCtx.lineCap='round';dotCtx.lineJoin='round';
+      dotCtx.beginPath();dotCtx.moveTo(p.x,p.y);dotCtx.lineTo(x,y);
+      dotCtx.moveTo(x-ux*head-uy*head*.65,y-uy*head+ux*head*.65);
+      dotCtx.lineTo(x,y);dotCtx.lineTo(x-ux*head+uy*head*.65,y-uy*head-ux*head*.65);dotCtx.stroke();
+    }
   }
 }
 function drawCornerBrackets(points,markers){
@@ -390,7 +407,7 @@ function fit(){if(!canvas.width||!canvas.height)return;const s=Math.min(innerWid
 const rearBuffer=document.createElement('canvas'), rearCtx=rearBuffer.getContext('2d',{willReadFrequently:true});
 function resizeFrame(){
   if(rearBuffer.width && rearBuffer.dataset.ready)return;
-  const s=Math.min(1,720/Math.max(video.videoWidth,video.videoHeight));
+  const s=Math.min(1,960/Math.max(video.videoWidth,video.videoHeight));
   const w=Math.round(video.videoWidth*s),h=Math.round(video.videoHeight*s);
   dotCanvas.width=canvas.width=rearBuffer.width=maskCanvas.width=w;
   dotCanvas.height=canvas.height=rearBuffer.height=maskCanvas.height=h;
@@ -410,7 +427,7 @@ function renderSelfie(){
   const w=original.width,h=original.height,src=sourcePixels.data;
   if(selfie.width!==w||selfie.height!==h){selfie.width=w;selfie.height=h;}
   const out=selfieCtx.createImageData(w,h), dst=out.data;
-  const {resolution,intensity,style,angle}=effectState;
+  const {resolution,intensity,style,angle,stretch}=effectState;
   // Marker top direction, in surface coordinates; display image is mirrored at capture.
   const dx=Math.sin(angle),dy=-Math.cos(angle), amp=intensity*Math.min(w,h)*0.25;
   const cell=32, band=7;
@@ -441,13 +458,13 @@ function renderSelfie(){
     dst[b+3]=255;
   }
   // Reduce the processed image, then enlarge it without interpolation.
-  if(resolution >= 0.999){
+  if(resolution >= 0.999 && Math.abs(stretch)<0.005){
     selfieCtx.putImageData(out,0,0);
   }else{
     processed.width=w; processed.height=h;
     processedCtx.putImageData(out,0,0);
-    lowRes.width=Math.max(1,Math.round(w*resolution));
-    lowRes.height=Math.max(1,Math.round(h*resolution));
+    lowRes.width=Math.max(1,Math.round(w*resolution/(1+5*Math.max(0,stretch))));
+    lowRes.height=Math.max(1,Math.round(h*resolution/(1+5*Math.max(0,-stretch))));
     lowResCtx.imageSmoothingEnabled=true;
     lowResCtx.drawImage(processed,0,0,lowRes.width,lowRes.height);
     selfieCtx.imageSmoothingEnabled=false;
