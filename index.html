@@ -164,18 +164,15 @@ function assignCorners(detected){
       const angle=Math.atan2(2*(b.y-a.y),b.x-a.x);
       const delta=angle-CORNER_TURNS[i]*Math.PI/2;
       const distance=Math.abs(Math.atan2(Math.sin(delta),Math.cos(delta)));
-      // Accept the expected 90-degree sector; allow a small overlap once acquired.
-      const limit=Math.PI/4+(previous?CORNER_QUADRANT_TOLERANCE:0);
-      if(!Number.isFinite(distance)||distance>limit)return;
-      // No preference for exact angles inside the sector.
-      if(distance>Math.PI/4)error+=(distance-Math.PI/4)/CORNER_QUADRANT_TOLERANCE;
+      // Rotation is only a weak hint; never reject a valid ID/geometry match.
+      if(Number.isFinite(distance))error+=distance/Math.PI;
     }
     // The marker pattern cannot distinguish the two symmetric orientations.
     // Favor the previous down direction, or screen-down at first acquisition.
     const shape=normalized(cs);
     if(!shape)return;
     const continuity=priorShape?indices.reduce((sum,i)=>sum+(shape[i].x-priorShape[i].x)**2+(shape[i].y-priorShape[i].y)**2,0)/indices.length:0;
-    const score=0.15*error/indices.length+0.65*(1-direction.x*prior.x-direction.y*prior.y)+0.35*continuity;
+    const score=0.05*error/indices.length+0.65*(1-direction.x*prior.x-direction.y*prior.y)+0.35*continuity;
     if(score<bestScore){bestScore=score;best={points,centers:cs};}
   }
   function search(slots,used){
