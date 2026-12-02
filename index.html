@@ -69,6 +69,7 @@ const ctx = canvas.getContext('2d', {willReadFrequently:true});
 const CORNER_ID = 1;
 // Clockwise rotations relative to the original bottom-left marker.
 const CORNER_TURNS = [1,2,3,0];
+const CORNER_QUADRANT_TOLERANCE = 10 * Math.PI / 180;
 const CHARACTER_IDS = [0,682,80];
 let positions = [null,null,null];
 let effectState={resolution:1, intensity:0, style:0, angle:0};
@@ -130,6 +131,12 @@ function assignCorners(detected){
   const previous=rawGeometry || reference?.points;
   const down=pts=>{const a=center(pts.slice(0,8)), b=center(pts.slice(8,16));const x=b.x-a.x,y=b.y-a.y,l=Math.hypot(x,y);return l>0?{x:x/l,y:y/l}:null;};
   const prior=previous?down(previous):{x:0,y:1};
+  // Compare relative corner positions, independent of translation and scale.
+  const normalized=cs=>{
+    const c=center(cs), scale=Math.sqrt(cs.reduce((sum,p)=>sum+(p.x-c.x)**2+(p.y-c.y)**2,0)/4);
+    return scale>0?cs.map(p=>({x:(p.x-c.x)/scale,y:(p.y-c.y)/scale})):null;
+  };
+  const priorShape=previous?normalized(Array.from({length:4},(_,i)=>center(previous.slice(i*4,i*4+4)))):null;
   let best=null, bestScore=Infinity;
   function evaluate(slots){
     const indices=slots.map((m,i)=>m?i:-1).filter(i=>i>=0);
@@ -152,13 +159,19 @@ function assignCorners(detected){
       if(!a||!b)return;
       const angle=Math.atan2(2*(b.y-a.y),b.x-a.x);
       const delta=angle-CORNER_TURNS[i]*Math.PI/2;
-      const e=1-Math.cos(delta);
-      if(!Number.isFinite(e)||e>0.5)return;
-      error+=e;
+      const distance=Math.abs(Math.atan2(Math.sin(delta),Math.cos(delta)));
+      // Accept the expected 90-degree sector; allow a small overlap once acquired.
+      const limit=Math.PI/4+(previous?CORNER_QUADRANT_TOLERANCE:0);
+      if(!Number.isFinite(distance)||distance>limit)return;
+      // No preference for exact angles inside the sector.
+      if(distance>Math.PI/4)error+=(distance-Math.PI/4)/CORNER_QUADRANT_TOLERANCE;
     }
     // The marker pattern cannot distinguish the two symmetric orientations.
     // Favor the previous down direction, or screen-down at first acquisition.
-    const score=error/indices.length+0.65*(1-direction.x*prior.x-direction.y*prior.y);
+    const shape=normalized(cs);
+    if(!shape)return;
+    const continuity=priorShape?indices.reduce((sum,i)=>sum+(shape[i].x-priorShape[i].x)**2+(shape[i].y-priorShape[i].y)**2,0)/indices.length:0;
+    const score=0.15*error/indices.length+0.65*(1-direction.x*prior.x-direction.y*prior.y)+0.35*continuity;
     if(score<bestScore){bestScore=score;best={points,centers:cs};}
   }
   function search(slots,used){
