@@ -325,7 +325,7 @@ function fit(){if(!canvas.width||!canvas.height)return;const s=Math.min(innerWid
 const rearBuffer=document.createElement('canvas'), rearCtx=rearBuffer.getContext('2d',{willReadFrequently:true});
 function resizeFrame(){
   if(rearBuffer.width && rearBuffer.dataset.ready)return;
-  const s=Math.min(1,960/Math.max(video.videoWidth,video.videoHeight));
+  const s=Math.min(1,1280/Math.max(video.videoWidth,video.videoHeight));
   const w=Math.round(video.videoWidth*s),h=Math.round(video.videoHeight*s);
   dotCanvas.width=canvas.width=rearBuffer.width=maskCanvas.width=w;
   dotCanvas.height=canvas.height=rearBuffer.height=maskCanvas.height=h;
