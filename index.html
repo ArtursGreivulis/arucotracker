@@ -8,6 +8,8 @@
 * { box-sizing: border-box; }
 html, body { margin:0; width:100%; height:100%; overflow:hidden; background:#111; color:white; font:14px Arial,sans-serif; }
 #stage { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); background:conic-gradient(#999 25%,#eee 0 50%,#999 0 75%,#eee 0) 0 0 / 32px 32px; }
+#effectHUD { position:fixed; top:max(10px,env(safe-area-inset-top)); left:10px; z-index:10; color:white; font:11px/1.35 Arial,sans-serif; text-shadow:0 1px 3px #000,0 0 3px #000; pointer-events:none; }
+#effectHUD div { margin-bottom:5px; }
 #trackingDots { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:2; }
 #canvas { display:block; position:relative; width:100%; height:100%; }
 #selfie { display:none; position:absolute; inset:0; width:100%; height:100%; object-fit:cover;  }
@@ -38,6 +40,7 @@ output { min-width:48px; text-align:right; }
 </filter></defs></svg>
 <video id="camera" autoplay muted playsinline></video>
 <div id="stage"><canvas id="selfie"></canvas><div id="tint"></div><canvas id="canvas"></canvas><canvas id="trackingDots"></canvas></div>
+<div id="effectHUD"><div>Green - Distortion<br><span id="greenValues">0%</span></div><div>Blue - Resolution<br><span id="blueValues">100%</span></div><div>Red - Color<br><span id="redValues">Hue 0° · Sat 100% · Inv 0%</span></div></div>
 <div id="controls">
 <button id="start">Start camera</button>
 <button id="scan">Scan cameras</button>
@@ -122,7 +125,9 @@ function transform(p, old, next) {
 // Smooth each marker's four corners in stable ID and corner order.
 function smooth(points) {
   rawGeometry=points;
-  const k=val('smoothing');
+  // Adaptive smoothing: suppress small jitter, follow larger camera movements.
+  const motion=smoothed?Math.sqrt(points.reduce((sum,p,i)=>sum+(p.x-smoothed[i].x)**2+(p.y-smoothed[i].y)**2,0)/points.length):0;
+  const k=0.28+0.57*Math.max(0,Math.min(1,(motion-2)/18));
   smoothed=points.map((p,i)=>smoothed ? {x:smoothed[i].x+(p.x-smoothed[i].x)*k,y:smoothed[i].y+(p.y-smoothed[i].y)*k} : {...p});
   return smoothed;
 }
@@ -143,13 +148,24 @@ function assignCorners(detected){
   function evaluate(slots){
     const indices=slots.map((m,i)=>m?i:-1).filter(i=>i>=0);
     let points;
-    if(indices.length===4)points=slots.flatMap(m=>m.corners.map(p=>({...p})));
+    // Normalize each marker's vertex order to screen geometry, not decoded rotation.
+    const vertices=m=>{const p=order(m.corners);return p;};
+    if(indices.length===4)points=slots.flatMap(m=>vertices(m).map(p=>({...p})));
     else {
       const old=indices.map(i=>reference.centers[i]);
       const next=indices.map(i=>markerCenter(slots[i]));
-      points=reference.points.map((p,i)=>slots[Math.floor(i/4)]?slots[Math.floor(i/4)].corners[i%4]:transform(p,old,next));
+      points=reference.points.map((p,i)=>slots[Math.floor(i/4)]?vertices(slots[Math.floor(i/4)])[i%4]:transform(p,old,next));
     }
     if(!points.every(p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y)))return;
+    if(previous)for(let i=0;i<4;i++){
+      const a=points.slice(i*4,i*4+4), b=previous.slice(i*4,i*4+4), ca=center(a),cb=center(b);
+      let shift=0,cost=Infinity;
+      for(let r=0;r<4;r++){
+        const e=a.reduce((sum,_,j)=>sum+(a[(j+r)%4].x-ca.x-b[j].x+cb.x)**2+(a[(j+r)%4].y-ca.y-b[j].y+cb.y)**2,0);
+        if(e<cost){cost=e;shift=r;}
+      }
+      for(let j=0;j<4;j++)points[i*4+j]=a[(j+shift)%4];
+    }
     const cs=Array.from({length:4},(_,i)=>center(points.slice(i*4,i*4+4)));
     // Reject reflected, crossed or degenerate quadrilaterals.
     if(cs.some((a,i)=>{const b=cs[(i+1)%4],c=cs[(i+2)%4];return (b.x-a.x)*(c.y-b.y)-(b.y-a.y)*(c.x-b.x)<=1;}))return;
@@ -172,7 +188,7 @@ function assignCorners(detected){
     const shape=normalized(cs);
     if(!shape)return;
     const continuity=priorShape?indices.reduce((sum,i)=>sum+(shape[i].x-priorShape[i].x)**2+(shape[i].y-priorShape[i].y)**2,0)/indices.length:0;
-    const score=0.05*error/indices.length+0.65*(1-direction.x*prior.x-direction.y*prior.y)+0.35*continuity;
+    const score=0.02*error/indices.length+1.5*(1-direction.x*prior.x-direction.y*prior.y)+2.0*continuity;
     if(score<bestScore){bestScore=score;best={points,centers:cs};}
   }
   function search(slots,used){
@@ -188,7 +204,7 @@ function track(markers) {
   const now=performance.now();
   freshGeometry=false;
   const detected=markers.filter(m=>CORNER_IDS.includes(m.id)), n=detected.length;
-  if(n===4 || (n===3 && reference && now-lastComplete>=val('delay'))){
+  if(n===4 || (n===3 && reference)){
     const assigned=assignCorners(detected);
     if(assigned){
       freshGeometry=true;
@@ -281,6 +297,9 @@ function updateColors(markers,points){
   if(Object.keys(next).some(k=>Math.abs(next[k]-effectState[k])>0.005)){
     effectState=next; selfieDirty=true;
   }
+  $('greenValues').textContent=`Intensity ${Math.round(effectState.intensity*100)}% · Style ${Math.round(effectState.style*100)}%`;
+  $('blueValues').textContent=`${Math.round(effectState.resolution*100)}% · Blur ${blur.toFixed(1)} · Sharp ${sharp.toFixed(1)}`;
+  $('redValues').textContent=`Hue ${Math.round(hue)}° · Sat ${Math.round(saturation*100)}% · Inv ${Math.round(inversion*100)}%`;
   renderSelfie();
   stage.style.background=red ? `hsl(${hue},${Math.min(100,saturation*50)}%,50%)` : '#888';
 
@@ -289,8 +308,18 @@ function updateColors(markers,points){
 function path(points) {
   ctx.beginPath(); points.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y)); ctx.closePath();
 }
+// White margin relative to the black marker side (5 mm / 30 mm).
+const CORNER_BORDER_RATIO=5/30;
+function expandedCorners(points){
+  const out=[];
+  for(let i=0;i<4;i++){
+    const group=points.slice(i*4,i*4+4), c=center(group);
+    for(const p of group)out.push({x:c.x+(p.x-c.x)*(1+2*CORNER_BORDER_RATIO),y:c.y+(p.y-c.y)*(1+2*CORNER_BORDER_RATIO)});
+  }
+  return out;
+}
 function mask(points) {
-  const boundary=hull(points);
+  const boundary=hull(expandedCorners(points));
   if(boundary.length<3) return;
   ctx.save();
   // Build a single opaque mask in a separate canvas so opacity is applied once.
@@ -317,11 +346,26 @@ function drawTrackingDots(markers){
   const scale=dotCanvas.getBoundingClientRect().width/dotCanvas.width || 1;
   for(const m of markers){
     if(!Object.prototype.hasOwnProperty.call(DOT_COLORS,m.id))continue;
+    if(CORNER_IDS.includes(m.id))continue;
     const p=markerCenter(m);
     dotCtx.beginPath();
     dotCtx.arc(p.x,p.y,DOT_RADIUS/scale,0,Math.PI*2);
     dotCtx.fillStyle=DOT_COLORS[m.id];dotCtx.fill();
     dotCtx.strokeStyle='#222';dotCtx.lineWidth=1/scale;dotCtx.stroke();
+  }
+}
+function drawCornerBrackets(points,markers){
+  if(!points)return;
+  const expanded=expandedCorners(points), cs=Array.from({length:4},(_,i)=>center(points.slice(i*4,i*4+4)));
+  const mid=center(cs), scale=dotCanvas.getBoundingClientRect().width/dotCanvas.width||1;
+  const length=12/scale;
+  dotCtx.strokeStyle='white';dotCtx.lineWidth=1.5/scale;dotCtx.lineCap='square';
+  for(let i=0;i<4;i++){
+    const c=cs[i], group=expanded.slice(i*4,i*4+4);
+    const p=group.reduce((a,b)=>Math.hypot(a.x-mid.x,a.y-mid.y)>Math.hypot(b.x-mid.x,b.y-mid.y)?a:b);
+    const edge=j=>{const q=cs[(i+j+4)%4], dx=q.x-c.x,dy=q.y-c.y,d=Math.hypot(dx,dy)||1;return {x:p.x+dx/d*length,y:p.y+dy/d*length};};
+    const a=edge(-1),b=edge(1);
+    dotCtx.beginPath();dotCtx.moveTo(a.x,a.y);dotCtx.lineTo(p.x,p.y);dotCtx.lineTo(b.x,b.y);dotCtx.stroke();
   }
 }
 function drawMarkers(markers) {
@@ -468,6 +512,7 @@ function capture(){
     if(points)mask(points);
     if(debug)drawMarkers(markers);
     drawTrackingDots(markers);
+    drawCornerBrackets(points,markers);
   }else if(phase==='front'){
     const scale=Math.min(1,320/Math.max(video.videoWidth,video.videoHeight));
     original.width=Math.max(1,Math.round(video.videoWidth*scale));
