@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AR Surface Mask V17 — Softer effects</title>
+<title>AR Surface Mask — Rotated ID 1 corners</title>
 <style>
 * { box-sizing: border-box; }
 html, body { margin:0; width:100%; height:100%; overflow:hidden; background:#111; color:white; font:14px Arial,sans-serif; }
@@ -29,7 +29,12 @@ output { min-width:48px; text-align:right; }
 <filter id="characterEffects" x="-30%" y="-30%" width="160%" height="160%" color-interpolation-filters="sRGB">
 <feGaussianBlur id="soften" in="SourceGraphic" stdDeviation="0" result="soft"/>
 <feConvolveMatrix id="sharpen" in="soft" order="3" kernelMatrix="0 0 0 0 1 0 0 0 0" divisor="1" edgeMode="duplicate" preserveAlpha="true" result="detail"/>
-<feColorMatrix id="colorMatrix" in="detail" type="matrix" values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 1 0"/>
+<feColorMatrix id="colorMatrix" in="detail" result="colored" type="matrix" values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 1 0"/>
+<feComponentTransfer in="colored">
+<feFuncR id="invertR" type="linear" slope="1" intercept="0"/>
+<feFuncG id="invertG" type="linear" slope="1" intercept="0"/>
+<feFuncB id="invertB" type="linear" slope="1" intercept="0"/>
+</feComponentTransfer>
 </filter></defs></svg>
 <video id="camera" autoplay muted playsinline></video>
 <div id="stage"><canvas id="selfie"></canvas><div id="tint"></div><canvas id="canvas"></canvas><canvas id="trackingDots"></canvas></div>
@@ -61,14 +66,16 @@ const video = $('camera'), canvas = $('canvas'), stage = $('stage');
 const dotCanvas = $('trackingDots'), dotCtx = dotCanvas.getContext('2d');
 const ctx = canvas.getContext('2d', {willReadFrequently:true});
 // Physical order: top-left, top-right, bottom-right, bottom-left.
-const CORNER_IDS = [10,11,13,12];
-const CHARACTER_IDS = [34,62,213];
+const CORNER_ID = 1;
+// Clockwise rotations relative to the original bottom-left marker.
+const CORNER_TURNS = [1,2,3,0];
+const CHARACTER_IDS = [0,682,80];
 let positions = [null,null,null];
 let effectState={resolution:1, intensity:0, style:0, angle:0};
 const EFFECT_SMOOTH_MS=130;
 const BLUR_MAX=10/2.5;
 const BLUR_CURVE=4;
-const SHARP_MAX=3;
+const SHARP_MAX=5;
 let effectTime=0;
 let visualPositions=[null,null,null];
 const easePower=(v,p)=>Math.pow(Math.max(0,Math.min(1,v)),p);
@@ -81,7 +88,7 @@ const val = id => Number($(id).value);
 for (const input of document.querySelectorAll('input[type=range]')) {
   input.addEventListener('input', () => input.nextElementSibling.value = input.value);
 }
-function reset() { reference = null; smoothed = null; lastComplete = -Infinity; positions = [null,null,null]; visualPositions=[null,null,null]; effectTime=0; freshGeometry=false; }
+function reset() { rawGeometry=null; reference = null; smoothed = null; lastComplete = -Infinity; positions = [null,null,null]; visualPositions=[null,null,null]; effectTime=0; freshGeometry=false; }
 $('reset').onclick = reset;
 $('debug').onclick = () => { debug = !debug; $('debug').textContent = debug ? 'Hide markers' : 'Show markers'; };
 function center(points) {
@@ -116,35 +123,71 @@ function smooth(points) {
   smoothed=points.map((p,i)=>smoothed ? {x:smoothed[i].x+(p.x-smoothed[i].x)*k,y:smoothed[i].y+(p.y-smoothed[i].y)*k} : {...p});
   return smoothed;
 }
+// Compare the decoded marker orientation in rectified surface coordinates.
+// A 180-degree symmetry remains: initialize upright, then follow the previous plane.
+function assignCorners(detected){
+  if(detected.length!==4 && !(detected.length===3 && reference))return null;
+  const previous=rawGeometry || reference?.points;
+  const down=pts=>{const a=center(pts.slice(0,8)), b=center(pts.slice(8,16));const x=b.x-a.x,y=b.y-a.y,l=Math.hypot(x,y);return l>0?{x:x/l,y:y/l}:null;};
+  const prior=previous?down(previous):{x:0,y:1};
+  let best=null, bestScore=Infinity;
+  function evaluate(slots){
+    const indices=slots.map((m,i)=>m?i:-1).filter(i=>i>=0);
+    let points;
+    if(indices.length===4)points=slots.flatMap(m=>m.corners.map(p=>({...p})));
+    else {
+      const old=indices.map(i=>reference.centers[i]);
+      const next=indices.map(i=>markerCenter(slots[i]));
+      points=reference.points.map((p,i)=>slots[Math.floor(i/4)]?slots[Math.floor(i/4)].corners[i%4]:transform(p,old,next));
+    }
+    if(!points.every(p=>p&&Number.isFinite(p.x)&&Number.isFinite(p.y)))return;
+    const cs=Array.from({length:4},(_,i)=>center(points.slice(i*4,i*4+4)));
+    // Reject reflected, crossed or degenerate quadrilaterals.
+    if(cs.some((a,i)=>{const b=cs[(i+1)%4],c=cs[(i+2)%4];return (b.x-a.x)*(c.y-b.y)-(b.y-a.y)*(c.x-b.x)<=1;}))return;
+    const map=surfaceMap(points), direction=down(points);
+    if(!map||!direction||!prior)return;
+    let error=0;
+    for(const i of indices){
+      const a=map(slots[i].corners[0]),b=map(slots[i].corners[1]);
+      if(!a||!b)return;
+      const angle=Math.atan2(2*(b.y-a.y),b.x-a.x);
+      const delta=angle-CORNER_TURNS[i]*Math.PI/2;
+      const e=1-Math.cos(delta);
+      if(!Number.isFinite(e)||e>0.5)return;
+      error+=e;
+    }
+    // The marker pattern cannot distinguish the two symmetric orientations.
+    // Favor the previous down direction, or screen-down at first acquisition.
+    const score=error/indices.length+0.65*(1-direction.x*prior.x-direction.y*prior.y);
+    if(score<bestScore){bestScore=score;best={points,centers:cs};}
+  }
+  function search(slots,used){
+    if(slots.length===4){if(used.size===detected.length)evaluate(slots);return;}
+    for(let i=0;i<detected.length;i++)if(!used.has(i)){
+      used.add(i);search([...slots,detected[i]],used);used.delete(i);
+    }
+    if(detected.length===3&&!slots.includes(null))search([...slots,null],used);
+  }
+  search([],new Set());return best;
+}
 function track(markers) {
   const now=performance.now();
   freshGeometry=false;
-  const visible=CORNER_IDS.map(id=>markers.find(m=>m.id===id));
-  const indices=visible.map((m,i)=>m?i:-1).filter(i=>i>=0);
-  const n=indices.length;
-  if(n===4) {
-    freshGeometry=true;
-    reference={centers:visible.map(markerCenter), points:visible.flatMap(m=>m.corners.map(p=>({...p})))};
-    lastComplete=now;
-    $('status').textContent='4/4 corners — Live tracking';
-    return smooth(reference.points);
-  }
-  if(smoothed && now-lastComplete<val('delay')) {
-    $('status').textContent=n+'/4 corners — Holding'; return smoothed;
-  }
-  if(n===3 && reference) {
-    const old=indices.map(i=>reference.centers[i]);
-    const next=indices.map(i=>markerCenter(visible[i]));
-    const points=reference.points.map((p,i)=>visible[Math.floor(i/4)] ? visible[Math.floor(i/4)].corners[i%4] : transform(p,old,next));
-    if(points.every(p=>p && Number.isFinite(p.x) && Number.isFinite(p.y))) {
-      freshGeometry=true; $('status').textContent='3/4 corners — Estimated mask'; return smooth(points);
+  const detected=markers.filter(m=>m.id===CORNER_ID), n=detected.length;
+  if(n===4 || (n===3 && reference && now-lastComplete>=val('delay'))){
+    const assigned=assignCorners(detected);
+    if(assigned){
+      freshGeometry=true;
+      if(n===4){reference=assigned;lastComplete=now;}
+      $('status').textContent=n===4?'4/4 corners — Live tracking':'3/4 corners — Estimated mask';
+      return smooth(assigned.points);
     }
   }
-  if(smoothed && $('keep').checked) {
-    $('status').textContent=n+'/4 corners — Mask locked'; return smoothed;
+  if(smoothed && (now-lastComplete<val('delay') || $('keep').checked)){
+    $('status').textContent=n+'/4 corners — Mask locked';return smoothed;
   }
   smoothed=null;
-  $('status').textContent=n+'/4 corners — Waiting'; return null;
+  $('status').textContent=n+'/4 corners — Waiting';return null;
 }
 // Solve the eight homography coefficients mapping camera pixels to unit surface coordinates.
 function surfaceMap(points) {
@@ -204,17 +247,23 @@ function updateColors(markers,points){
     return {x:old.x+(p.x-old.x)*k,y:old.y+(p.y-old.y)*k,angle:Math.atan2(Math.sin(old.angle+da*k),Math.cos(old.angle+da*k))};
   });
   const red=visualPositions[0], wolf=visualPositions[1], grandma=visualPositions[2];
-const hue=red ? red.x*360 : 0;
-const saturation=red ? (red.y>=0.5
+  const hue=red ? red.x*360 : 0;
+  const saturation=red ? (red.y>=0.5
     ? easePower((0.975-red.y)/0.475,1.0)
     : 1+2*easePower(1-2*red.y,1.0)) : 1;
   const focus=grandma ? 1-2*grandma.y : 0;
   const blur=easePower(-focus,BLUR_CURVE)*BLUR_MAX;
   const sharp=easePower(focus,1.8)*SHARP_MAX;
   setEffect('colorMatrix','values',colorMatrix(hue,saturation));
+  // Shortest angular distance from the upright marker, in surface coordinates.
+  const inversion=red ? Math.abs(Math.atan2(Math.sin(red.angle),Math.cos(red.angle)))/Math.PI : 0;
+  for(const id of ['invertR','invertG','invertB']){
+    setEffect(id,'slope',(1-2*inversion).toFixed(6));
+    setEffect(id,'intercept',inversion.toFixed(6));
+  }
   setEffect('soften','stdDeviation',blur.toFixed(2));
   setEffect('sharpen','kernelMatrix',`0 ${-sharp} 0 ${-sharp} ${1+4*sharp} ${-sharp} 0 ${-sharp} 0`);
-  const next={resolution:grandma?1-0.7*grandma.x:1,intensity:wolf?easePower(1-wolf.y,2):0,style:wolf?wolf.x:0,angle:wolf?wolf.angle:0};
+  const next={resolution:grandma?1-0.6*grandma.x:1,intensity:wolf?easePower(1-wolf.y,2):0,style:wolf?wolf.x:0,angle:wolf?wolf.angle:0};
   if(Object.keys(next).some(k=>Math.abs(next[k]-effectState[k])>0.005)){
     effectState=next; selfieDirty=true;
   }
@@ -240,7 +289,7 @@ function mask(points) {
 }
 const maskCanvas=document.createElement('canvas'), maskCtx=maskCanvas.getContext('2d');
 // Live detection indicators, independent of remembered marker positions.
-const DOT_COLORS = {34:'#ef4444',62:'#22c55e',213:'#3b82f6',10:'#ffffff',11:'#ffffff',12:'#ffffff',13:'#ffffff'};
+const DOT_COLORS = {0:'#ef4444',682:'#22c55e',80:'#3b82f6',1:'#ffffff'};
 const DOT_RADIUS = 3; // CSS pixels
 function clearDots(){dotCtx.clearRect(0,0,dotCanvas.width,dotCanvas.height);}
 function drawTrackingDots(markers){
